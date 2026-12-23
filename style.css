@@ -1293,12 +1293,23 @@ body.bx-touch-on .bx-gtrack { top: 98px; max-width: 220px; font-size: 11.5px; }
 .ad-slot { margin: 28px auto 30px; width: 300px; max-width: 100%; text-align: center; }
 .ad-slot[hidden] { display: none; }
 .ad-slot small { display: block; margin-bottom: 6px; font-size: 12px; }
-.ad-box { display: block; aspect-ratio: 300 / 250; border-radius: 10px; overflow: hidden; background: var(--panel); }
-.ad-box svg, .ad-box img { display: block; width: 100%; height: 100%; }
+.ad-box { display: block; border-radius: 10px; overflow: hidden; background: var(--panel); }
+.ad-box svg, .ad-box img { display: block; width: 100%; height: auto; }
+.ad-tall { display: none; }
 #screen-over > h2, #screen-final > h2 { text-align: center; }
-/* On a wide window it sits in the empty space beside the score, so the buttons stay in view. */
-@media (min-width: 1220px) {
-  #screen-over, #screen-final { position: relative; }
-  .ad-slot { position: absolute; left: calc(100% + 32px); top: 110px; margin: 0; max-width: none; }
+/* Side spots: wide windows only, centred in the empty space beside the game.
+   Tall ones need a window at least 660px high; lower windows get the short size. */
+.ad-side { display: none; }
+@media (min-width: 1240px) {
+  .ad-side { display: block; position: fixed; z-index: 1; top: 50%; transform: translateY(-50%); width: 300px; text-align: center; }
+  .ad-side[hidden], body.deep-on .ad-side, body:has(#screen-hideout[data-active]) .ad-side { display: none; }
+  .ad-side small { display: block; margin-bottom: 6px; font-size: 12px; }
+  .ad-left { left: calc((50vw - 280px - 300px) / 2); }
+  .ad-right { right: calc((50vw - 280px - 300px) / 2); }
+  body.has-ad-sides .ad-slot { display: none; }
+}
+@media (min-width: 1240px) and (min-height: 660px) {
+  .ad-side.has-tall .ad-tall { display: block; }
+  .ad-side.has-tall .ad-short { display: none; }
 }
 a.how-link { text-decoration: none; }
