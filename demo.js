@@ -1189,7 +1189,1251 @@ module.exports = { attach: () => 0, on: () => false, find: () => undefined, row:
 module.exports = { getAnswerStats: () => ({ count: 0, total: 0 }), getTotal: () => 0, getTopAnswers: () => [], getLearned: () => null, recordAnswer() {}, notePending: () => 0, acceptLearned() {} };
 },
 "learn.js": (module, require, __dirname, process) => {
-module.exports = { learnKeyOf: (q) => q.id, recordMiss() {} };
+module.exports = { learnKeyOf: (q) => q.id, recordMiss() {}, canCheck: () => false };
+},
+"webcheck.js": (module, require, __dirname, process) => {
+module.exports = {};
+},
+"ranked.js": (module, require, __dirname, process) => {
+module.exports = { statsFor: () => { throw new Error('no ranks in the demo'); } };
+},
+"quality.js": (module, require, __dirname, process) => {
+// Questions kept out of random play. They still load (so links, the Daily
+// Dig, rare-answer counts and the answer bank are untouched), they just never
+// get picked for a game.
+
+// Map-name and scientific-name lists that pad the answer bank: nobody at a
+// party can name "a US cemetery" or "a mollusk by its Latin name", so they
+// only ever ended a round in silence.
+const TOO_OBSCURE = [
+  "us_buildings", "us_cemeteries", "us_churches", "us_coast", "us_dams", "us_hospitals", "us_locales",
+  "us_mines", "us_parks", "us_rocks", "us_schools", "us_springs", "us_trails", "us_valleys", "us_wild",
+  "sci_amphibians", "sci_animals", "sci_arachnids", "sci_birds", "sci_fish", "sci_fungi", "sci_insects",
+  "sci_mammals", "sci_mollusks", "sci_plants", "sci_reptiles",
+  "historical_markers", "nyc_restaurants", "recipes", "ultra_runners", "wine_labels",
+];
+
+// The same prompt asked by two topics (or a topic and another topic's subset).
+// The fuller one stays; this one would only make a game repeat itself.
+const DUPLICATES = [
+  "musicians~band", "musicians~rapper", "musicians~rock", "body_parts~bone", "board_games~card",
+  "historical_figures~explorer", "animals~farm", "animals~mammal", "animals~sea", "animals~africa",
+  "animals~aus", "movies~horror", "movies~scifi", "movies~animated", "video_games~nintendo",
+  "tv_shows~sitcom", "household_items~furniture", "household_items~bathroom", "household_items~bedroom",
+  "drinks~soda", "sports~olympic", "rocks_minerals~gem", "space~moon",
+  "sports_equipment", "bugs", "space_objects", "tv_networks", "chip_brands",
+];
+
+const HIDDEN = new Set([...TOO_OBSCURE, ...DUPLICATES]);
+
+// True when a question (or the topic it belongs to) is kept out of games.
+const hidden = (q) => HIDDEN.has(q.id) || HIDDEN.has(q.base);
+
+module.exports = { HIDDEN, hidden };
+
+},
+"sequence.js": (module, require, __dirname, process) => {
+// Picks questions deterministically from a seed, so a daily set or a challenge
+// link gives every player exactly the same questions in the same order.
+const { allQuestions } = require("./topics");
+const { hidden } = require("./quality");
+
+const LEVELS = ["Super easy", "Easy", "Medium", "Hard", "Very hard"];
+
+function hashString(str) {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+function mulberry32(a) {
+  return function () {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function normOpts({ level = 3, cats = [] } = {}) {
+  const lvl = Math.max(1, Math.min(5, Number(level) || 3));
+  const catList = (Array.isArray(cats) ? cats : String(cats || "").split(","))
+    .map((c) => String(c).trim())
+    .filter(Boolean)
+    .sort();
+  return { level: lvl, cats: catList };
+}
+
+function poolFor(opts) {
+  return allQuestions.filter((q) => {
+    if (hidden(q)) return false;
+    if (opts.cats.length && !opts.cats.includes(q.category)) return false;
+    if (q.kind === "letter") {
+      // Letter rounds are a seasoning, not the meal: skip them on the
+      // easiest setting and drop the ones with too few answers to be fun.
+      if (opts.level === 1) return false;
+      if (q.total !== undefined && q.total < 25) return false;
+    }
+    return true;
+  });
+}
+
+// Target question level for the k-th question at a difficulty setting.
+function targetLevel(difficulty, k) {
+  const start = [1, 1.5, 2, 3, 4][difficulty - 1];
+  const ramp = [0.06, 0.08, 0.1, 0.1, 0.08][difficulty - 1];
+  const cap = [2, 3, 4, 5, 5][difficulty - 1];
+  return Math.min(cap, start + k * ramp);
+}
+
+const cache = new Map();
+
+function buildSequence(seed, count, rawOpts) {
+  const opts = normOpts(rawOpts);
+  const cacheKey = `${seed}|${opts.level}|${opts.cats.join(",")}`;
+  let entry = cache.get(cacheKey);
+  if (entry && entry.ids.length >= count) return entry.ids.slice(0, count);
+
+  const pool = poolFor(opts);
+  if (!pool.length) return [];
+  if (!entry) {
+    entry = { ids: [], rng: mulberry32(hashString(cacheKey)) };
+    cache.set(cacheKey, entry);
+    if (cache.size > 500) cache.delete(cache.keys().next().value);
+  }
+
+  while (entry.ids.length < count) entry.ids.push(pickNext(entry, pool, opts));
+  return entry.ids.slice(0, count);
+}
+
+// Picks the next question id for a sequence state { ids, rng }.
+function pickNext(entry, pool, opts, avoid) {
+  const k = entry.ids.length;
+  const recent = entry.ids.slice(-8).map((id) => byId.get(id).group);
+  const recentCats = entry.ids.slice(-2).map((id) => byId.get(id).category);
+  const target = targetLevel(opts.level, k);
+  const cap = [2, 3, 4, 5, 5][opts.level - 1];
+  const fits = (q) => !recent.includes(q.group) && q.level <= cap && Math.abs(q.level - target) <= 1.01;
+  let candidates = pool.filter(fits);
+  // Skip topics these players saw in earlier games. "avoid" maps a topic
+  // base to how recently it was seen (0 = most recent). When that leaves
+  // too little, only the most recent half stays off-limits, and so on.
+  if (avoid && avoid.size) {
+    let keep = avoid.size;
+    while (keep > 0) {
+      const left = candidates.filter((q) => !(avoid.get(q.base) < keep));
+      if (new Set(left.map((q) => q.base)).size >= 4) { candidates = left; break; }
+      keep = Math.floor(keep / 2);
+    }
+  }
+  if (candidates.length > 20 && opts.cats.length !== 1) {
+    const varied = candidates.filter((q) => !recentCats.includes(q.category));
+    if (varied.length > 10) candidates = varied;
+  }
+  if (!candidates.length) candidates = pool.filter((q) => !recent.includes(q.group));
+  // A tiny category  fills out with the rest.
+  if (!candidates.length) candidates = allQuestions.filter((q) => !hidden(q) && !recent.includes(q.group) && q.level <= cap && Math.abs(q.level - target) <= 1.01);
+  if (!candidates.length) candidates = pool;
+
+  // About a third of picks come from the crowd-pleasers ("ooh, I might know
+  // that" prompts everyone can play), when one fits.
+  // They suit every difficulty, since the rarity of an answer is the
+  // challenge, so they skip the level window.
+  const popShare = [0.45, 0.42, 0.38, 0.28, 0.15][opts.level - 1];
+  if (entry.rng() < popShare) {
+    const popular = pool.filter((q) => q.pop && !recent.includes(q.group) &&
+      !recentCats.includes(q.category) && !(avoid && avoid.get(q.base) < 30));
+    if (popular.length) candidates = popular;
+  }
+
+  // Two steps so big topics with many letter variants don't crowd out the
+  // rest: first pick a topic, then pick which form of it to ask.
+  // Families of generated topics (every "rhymes with" prompt, say) share one
+  // slot, so word games stay a treat rather than taking over.
+  const byGroup = new Map();
+  for (const q of candidates) {
+    if (!byGroup.has(q.group)) byGroup.set(q.group, new Set());
+    byGroup.get(q.group).add(q.base);
+  }
+  const groupBase = new Map();
+  for (const [g, set] of byGroup) {
+    const list = [...set];
+    groupBase.set(g, list[Math.floor(entry.rng() * list.length)]);
+  }
+  const byBase = new Map();
+  for (const q of candidates) {
+    if (groupBase.get(q.group) !== q.base) continue;
+    if (!byBase.has(q.base)) byBase.set(q.base, []);
+    byBase.get(q.base).push(q);
+  }
+  const bases = [...byBase.keys()];
+  const baseWeights = bases.map((b) => {
+    const best = Math.min(...byBase.get(b).map((q) => Math.abs(q.level - target)));
+    // A topic that can only be asked as a letter round is rarely picked.
+    const onlyLetters = byBase.get(b).every((q) => q.kind === "letter");
+    return (1.6 - Math.min(1.5, best)) * (onlyLetters ? 0.12 : 1);
+  });
+  const base = bases[weightedIndex(entry.rng, baseWeights)];
+  let forms = byBase.get(base);
+  // Only about one in twelve picks becomes a "starts with X" round.
+  const plain = forms.filter((q) => q.kind !== "letter");
+  if (plain.length && plain.length < forms.length && entry.rng() >= 0.08) forms = plain;
+  const kindShare = { base: 5, tag: 2, letter: 0.45 };
+  const kindCounts = {};
+  for (const q of forms) kindCounts[q.kind] = (kindCounts[q.kind] || 0) + 1;
+  const formWeights = forms.map((q) => {
+    const closeness = 1.6 - Math.min(1.5, Math.abs(q.level - target));
+    return (kindShare[q.kind] / kindCounts[q.kind]) * closeness;
+  });
+  return forms[weightedIndex(entry.rng, formWeights)].id;
+}
+
+function weightedIndex(rng, weights) {
+  const sum = weights.reduce((a, b) => a + b, 0);
+  let r = rng() * sum;
+  for (let i = 0; i < weights.length; i++) {
+    r -= weights[i];
+    if (r <= 0) return i;
+  }
+  return weights.length - 1;
+}
+
+const byId = new Map(allQuestions.map((q) => [q.id, q]));
+
+function questionAt(seed, index, opts) {
+  const ids = buildSequence(seed, index + 1, opts);
+  return byId.get(ids[index]) || null;
+}
+
+function randomSeed() {
+  return Math.random().toString(36).slice(2, 10);
+}
+
+module.exports = { LEVELS, pickNext, poolFor, buildSequence, questionAt, randomSeed, normOpts, hashString, mulberry32 };
+
+},
+"rooms.js": (module, require, __dirname, process) => {
+// Live multiplayer rooms: everyone gets lives, wrong guesses are free while the
+// clock runs, running out of time costs a life, and the last player standing wins.
+const { judge, topAnswers, deepCuts } = require("./scoring");
+const { pickNext, poolFor, normOpts, randomSeed, hashString, mulberry32 } = require("./sequence");
+const webcheck = require("./webcheck");
+const learn = require("./learn");
+const topics = require("./topics");
+
+const MAX_PLAYERS = 60;
+const REVEAL_MS = 0; // reveals wait for players now (see readyUp)
+// How long a dropped player keeps their seat (and keeps counting as "in the
+// round") before the server treats them as gone. Covers page reloads, a phone
+// locking for a moment, or a wifi blip without ending anyone's round early.
+const DISCONNECT_GRACE_MS = 15000;
+const MAX_ROUNDS = 250;
+const HOST_SKIP_MS = 12000;
+
+/** @type {Map<string, any>} */
+const rooms = new Map();
+
+function makeCode() {
+  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // no 0/O/1/I
+  let code;
+  do {
+    code = Array.from({ length: 4 }, () => alphabet[Math.floor(Math.random() * alphabet.length)]).join("");
+  } while (rooms.has(code));
+  return code;
+}
+
+function cleanName(name, fallback) {
+  return String(name || "").replace(/\s+/g, " ").trim().slice(0, 18) || fallback;
+}
+
+function cleanSettings(s = {}, prev = {}) {
+  const timer = Math.round(Number(s.timer ?? prev.timer ?? 15));
+  const level = Math.round(Number(s.level ?? prev.level ?? 3));
+  const lives = Math.round(Number(s.lives ?? prev.lives ?? 3));
+  const cats = Array.isArray(s.cats) ? s.cats.map(String).slice(0, 20) : prev.cats || [];
+  // Question limit: 0 means play until one player is left.
+  const rawRounds = Math.round(Number(s.rounds ?? prev.rounds ?? 10));
+  const rounds = rawRounds > 0 ? Math.max(3, Math.min(100, rawRounds)) : 0;
+  const mode = (s.mode ?? prev.mode) === "turns" ? "turns" : "classic";
+  const listed = !!(s.listed ?? prev.listed ?? false);
+  // Ranked rooms play one fixed format so every ranked game is comparable.
+  const ranked = !!(s.ranked ?? prev.ranked ?? false);
+  if (ranked) return { mode: "classic", listed, ranked, rounds: 10, timer: 15, level: 3, lives: 3, cats: [] };
+  return {
+    ranked: false,
+    mode,
+    listed,
+    rounds,
+    timer: Math.max(3, Math.min(60, timer || 15)),
+    level: Math.max(1, Math.min(5, level || 3)),
+    lives: Math.max(1, Math.min(5, lives || 3)),
+    cats,
+  };
+}
+
+function newPlayer(token, socket, name, fallback) {
+  return {
+    token,
+    id: socket.id,
+    name: cleanName(name, fallback),
+    score: 0,
+    lives: 0,
+    alive: false,
+    connected: true,
+    graceTimer: null,
+    bestTier: -1,
+    seen: [], // topic bases this device played before, oldest first
+    rankId: null, // the device's long-lived player id, for ranked games
+    played: 0, // questions played this game (for ranked scaling)
+  };
+}
+
+function publicPlayerList(room) {
+  return [...room.players.values()].map((p) => ({
+    id: p.token,
+    name: p.name,
+    score: p.score,
+    lives: p.lives,
+    alive: p.alive,
+    late: !!p.late,
+    connected: p.connected,
+    answered: room.state === "question" ? room.locked.has(p.token) : false,
+  }));
+}
+
+function attach(socket, room, token) {
+  socket.join(room.code);
+  socket.data.playerToken = token;
+  socket.data.roomCode = room.code;
+}
+
+function createRoom(socket, name, token, settings) {
+  const code = makeCode();
+  const room = {
+    code,
+    hostToken: token,
+    players: new Map(),
+    state: "lobby",
+    round: 0,
+    settings: cleanSettings(settings),
+    seed: null,
+    question: null,
+    locked: new Map(),
+    wrongCounts: new Map(),
+    timer: null,
+    startedWith: 0,
+    lastReveal: null,
+    lastFinal: null,
+    played: [], // topic bases asked in this room, oldest first, across games
+  };
+  room.players.set(token, newPlayer(token, socket, name, "Host"));
+  rooms.set(code, room);
+  attach(socket, room, token);
+  return room;
+}
+
+// After a server restart (every deploy, or a crash) rooms are gone from
+// memory. The first player to reconnect sends the last room state they saw,
+// and the room is rebuilt from it: same code, same players, scores and lives.
+// A game in progress picks up with a fresh question a few seconds later.
+function restoreRoom(io, socket, token, name, snap) {
+  if (!snap || typeof snap !== "object") return { error: "Nothing to restore." };
+  const code = String(snap.code || "").toUpperCase();
+  if (!/^[A-Z2-9]{4}$/.test(code)) return { error: "Bad room code." };
+  if (rooms.has(code)) return { exists: true, code };
+  const list = Array.isArray(snap.players) ? snap.players.slice(0, MAX_PLAYERS) : [];
+  if (!list.some((p) => p && String(p.id) === token)) return { error: "You weren't in that room." };
+  const midGame = snap.state === "question" || snap.state === "reveal";
+  const room = {
+    code,
+    hostToken: list.some((p) => String(p.id) === String(snap.hostId)) ? String(snap.hostId) : token,
+    players: new Map(),
+    state: midGame ? "reveal" : "lobby",
+    round: midGame ? Math.max(0, Math.min(MAX_ROUNDS - 1, Math.round(Number(snap.round) || 0))) : 0,
+    settings: cleanSettings(snap.settings || {}),
+    seed: null,
+    question: null,
+    locked: new Map(),
+    wrongCounts: new Map(),
+    timer: null,
+    startedWith: 0,
+    lastReveal: null,
+    lastFinal: null,
+    played: [],
+    restored: true,
+  };
+  for (const p of list) {
+    const t = String(p.id || "");
+    if (!t || room.players.has(t)) continue;
+    const pl = newPlayer(t, socket, t === token ? name || p.name : p.name, "Player");
+    pl.connected = t === token;
+    pl.id = t === token ? socket.id : null;
+    pl.score = Math.max(0, Math.min(1e7, Math.round(Number(p.score) || 0)));
+    pl.lives = Math.max(0, Math.min(5, Math.round(Number(p.lives) || 0)));
+    pl.alive = midGame ? !!p.alive : false;
+    room.players.set(t, pl);
+    if (!pl.connected) {
+      // Anyone who doesn't come back within the grace period is let go.
+      pl.graceTimer = setTimeout(() => {
+        pl.graceTimer = null;
+        if (rooms.get(code) === room && !pl.connected) removePlayer(io, room, t, { explicit: false });
+      }, DISCONNECT_GRACE_MS * 2);
+    }
+  }
+  rooms.set(code, room);
+  attach(socket, room, token);
+  if (midGame) {
+    const opts = { level: room.settings.level, cats: room.settings.cats };
+    room.seed = randomSeed();
+    room.pool = poolFor(normOpts(opts));
+    room.seq = { ids: [], rng: mulberry32(hashString(room.seed)) };
+    room.avoid = buildAvoid(room);
+    room.startedWith = room.players.size;
+    room.timer = setTimeout(() => nextRound(io, room), 4000);
+  }
+  return { room, code };
+}
+
+function joinRoom(socket, code, name, token) {
+  const room = rooms.get(code);
+  if (!room) return { error: "Room not found. Check the code." };
+
+  const existing = room.players.get(token);
+  if (existing) {
+    // Reconnect: same browser/token rejoining (page reload, dropped wifi, etc).
+    clearTimeout(existing.graceTimer);
+    existing.graceTimer = null;
+    existing.id = socket.id;
+    existing.connected = true;
+    attach(socket, room, token);
+    return { room, rejoined: true };
+  }
+
+  if (room.players.size >= MAX_PLAYERS) return { error: "Room is full." };
+  // Joining mid-game is allowed: you watch the current question and jump in,
+  // with full lives, when the next one starts.
+  const p = newPlayer(token, socket, name, "Player");
+  if (room.state !== "lobby" && room.state !== "final") p.late = true;
+  room.players.set(token, p);
+  attach(socket, room, token);
+  return { room, spectating: room.state !== "lobby" && room.state !== "final" };
+}
+
+function leaveRoom(io, socket, code, { explicit } = {}) {
+  const room = rooms.get(code);
+  if (!room) return;
+  const token = socket.data.playerToken;
+  const player = room.players.get(token);
+  if (!player) return;
+
+  if (!explicit) {
+    // A reload opens the new connection before the old one's disconnect
+    // arrives. If this seat already belongs to a newer socket, this is that
+    // stale disconnect: ignore it, or the reconnected player would be marked
+    // offline for the rest of the game and skipped every round.
+    if (player.id !== socket.id) return;
+
+    // Hold the seat for a grace period instead of dropping it straight away.
+    // The player still counts toward "everyone answered" until it runs out.
+    clearTimeout(player.graceTimer);
+    player.graceTimer = setTimeout(() => {
+      player.graceTimer = null;
+      if (rooms.get(code) !== room || player.id !== socket.id) return;
+      removePlayer(io, room, token, { explicit: false });
+    }, DISCONNECT_GRACE_MS);
+    return;
+  }
+
+  clearTimeout(player.graceTimer);
+  player.graceTimer = null;
+  removePlayer(io, room, token, { explicit: true });
+}
+
+function removePlayer(io, room, token, { explicit }) {
+  const code = room.code;
+  const player = room.players.get(token);
+  if (!player) return;
+
+  if (room.state === "lobby" || room.state === "final" || explicit) {
+    room.players.delete(token);
+  } else {
+    player.connected = false; // keep score and lives so they can come back mid-game
+  }
+
+  if (token === room.hostToken) {
+    const next = [...room.players.values()].find((p) => p.connected && p.token !== token);
+    if (next) {
+      room.hostToken = next.token;
+    } else {
+      clearTimeout(room.timer);
+      rooms.delete(code);
+      io.to(code).emit("room:closed", { reason: "Everyone left the room." });
+      return;
+    }
+  }
+
+  if (![...room.players.values()].some((p) => p.connected)) {
+    clearTimeout(room.timer);
+    rooms.delete(code);
+    return;
+  }
+
+  broadcastState(io, room);
+  if (room.state === "question") maybeEndRound(io, room);
+  if (room.state === "reveal") { emitReady(io, room); checkReady(io, room); }
+}
+
+function stateFor(room) {
+  return {
+    code: room.code,
+    hostId: room.hostToken,
+    state: room.state,
+    round: room.round,
+    settings: room.settings,
+    players: publicPlayerList(room),
+  };
+}
+
+function broadcastState(io, room) {
+  io.to(room.code).emit("room:state", stateFor(room));
+}
+
+function updateSettings(io, socket, code, settings) {
+  const room = rooms.get(code);
+  if (!room) return { error: "Room not found." };
+  if (socket.data.playerToken !== room.hostToken) return { error: "Only the host can change settings." };
+  if (room.state !== "lobby" && room.state !== "final") {
+    // Mid-game the host can still change the time per question; it applies
+    // from the next question.
+    if (settings.timer == null) return { error: "Game in progress." };
+    room.settings = cleanSettings({ timer: settings.timer }, room.settings);
+    broadcastState(io, room);
+    return {};
+  }
+  room.settings = cleanSettings(settings, room.settings);
+  broadcastState(io, room);
+  return {};
+}
+
+function startGame(io, socket, code) {
+  const room = rooms.get(code);
+  if (!room) return { error: "Room not found." };
+  if (socket.data.playerToken !== room.hostToken) return { error: "Only the host can start the game." };
+  if (room.state === "question" || room.state === "reveal") return { error: "Already running." };
+
+  const opts = { level: room.settings.level, cats: room.settings.cats };
+  room.seed = randomSeed();
+  room.pool = poolFor(normOpts(opts));
+  if (!room.pool.length) return { error: "No questions for those topics." };
+  room.seq = { ids: [], rng: mulberry32(hashString(room.seed)) };
+  room.avoid = buildAvoid(room);
+
+  // Drop anyone who left while on the final screen, reset everyone else.
+  for (const [t, p] of room.players) {
+    if (!p.connected) {
+      room.players.delete(t);
+      continue;
+    }
+    p.score = 0;
+    p.lives = room.settings.lives;
+    p.alive = true;
+    p.late = false;
+    p.bestTier = -1;
+    p.played = 0;
+  }
+  room.rankedDone = false;
+  room.startedWith = room.players.size;
+  room.round = 0;
+  room.lastReveal = null;
+  room.lastFinal = null;
+  nextRound(io, room);
+  return {};
+}
+
+// Topics to steer away from: ones this room already played and ones any
+// player's device remembers. Value = recency rank, 0 = most recent.
+function buildAvoid(room) {
+  const lists = [room.played, ...[...room.players.values()].map((p) => p.seen || [])];
+  const avoid = new Map();
+  for (const list of lists) {
+    for (let i = list.length - 1, rank = 0; i >= 0; i--, rank++) {
+      const prev = avoid.get(list[i]);
+      if (prev === undefined || rank < prev) avoid.set(list[i], rank);
+    }
+  }
+  return avoid;
+}
+
+function setSeen(room, token, seen) {
+  const p = room && room.players.get(token);
+  if (!p || !Array.isArray(seen)) return;
+  p.seen = seen.filter((x) => typeof x === "string" && x.length <= 80).slice(-400);
+}
+
+function roundDuration(room) {
+  // Clocks tighten as the game goes on, down to 60% of the host's setting.
+  const base = room.settings.timer * 1000;
+  const factor = Math.max(0.6, 1 - 0.025 * (room.round - 1));
+  return Math.max(3000, Math.round(base * factor));
+}
+
+function questionPayload(room) {
+  const q = room.question;
+  return {
+    round: room.round,
+    category: q.category,
+    prompt: q.prompt,
+    level: q.level,
+    kind: q.kind,
+    topic: q.base,
+    durationMs: room.roundDurationMs,
+    remainingMs: Math.max(0, room.roundEndsAt - Date.now()),
+    mode: room.settings.mode,
+    turn: room.turn ? turnPayload(room) : null,
+  };
+}
+
+// ---- Hot Seat (turns) mode ----
+// Everyone shares one prompt and takes turns. Each answer can only be used
+// once, so the easy ones go fast and later turns need deeper cuts. Freezing
+// until your clock runs out costs a life and passes the turn.
+function turnPayload(room) {
+  const t = room.turn;
+  const cur = t.order[t.idx];
+  return {
+    playerId: cur || null,
+    name: (cur && room.players.get(cur)?.name) || "",
+    turnNo: t.taken + 1,
+    maxTurns: t.maxTurns,
+    durationMs: t.durationMs,
+    remainingMs: Math.max(0, t.endsAt - Date.now()),
+    claimed: t.claimed.map(({ key, ...c }) => c),
+  };
+}
+
+function turnLaps(n) {
+  return n <= 2 ? 4 : n <= 3 ? 3 : n <= 6 ? 2 : 1;
+}
+
+function startTurns(io, room) {
+  const order = [...room.players.values()].filter((p) => p.alive && p.connected).map((p) => p.token);
+  // Rotate who goes first each round so nobody always gets the easy pick.
+  const shift = order.length ? (room.round - 1) % order.length : 0;
+  const rotated = order.slice(shift).concat(order.slice(0, shift));
+  room.turn = { order: rotated, idx: 0, taken: 0, maxTurns: rotated.length * turnLaps(rotated.length), claimed: [], keys: new Set(), points: new Map(), lost: new Map(), durationMs: room.settings.timer * 1000, endsAt: 0 };
+  beginTurn(io, room, false); // the question payload carries the first turn
+}
+
+function beginTurn(io, room, emit = true) {
+  const t = room.turn;
+  t.durationMs = room.settings.timer * 1000;
+  t.endsAt = Date.now() + t.durationMs;
+  room.wrongCounts = new Map();
+  clearTimeout(room.timer);
+  room.timer = setTimeout(() => turnTimeout(io, room), t.durationMs + 300);
+  if (emit) io.to(room.code).emit("room:turn", turnPayload(room));
+}
+
+function turnTimeout(io, room) {
+  if (room.state !== "question" || !room.turn) return;
+  const t = room.turn;
+  const token = t.order[t.idx];
+  if (holdForWeb(room, token, t.endsAt)) {
+    room.timer = setTimeout(() => turnTimeout(io, room), 250);
+    return;
+  }
+  const p = room.players.get(token);
+  if (p && p.alive) {
+    p.lives -= 1;
+    t.lost.set(token, (t.lost.get(token) || 0) + 1);
+    if (p.lives <= 0) { p.lives = 0; p.alive = false; }
+    const miss = { playerId: token, name: p.name, display: null, tier: -1, points: 0, out: !p.alive };
+    t.claimed.push(miss);
+    io.to(room.code).emit("room:claim", miss);
+  }
+  advanceTurn(io, room);
+}
+
+function advanceTurn(io, room) {
+  const t = room.turn;
+  t.taken += 1;
+  broadcastState(io, room);
+  const alive = [...room.players.values()].filter((p) => p.alive && p.connected);
+  const enough = room.startedWith >= 2 ? alive.length <= 1 : alive.length === 0;
+  if (t.taken >= t.maxTurns || enough) {
+    clearTimeout(room.timer);
+    room.timer = setTimeout(() => revealRound(io, room), 900);
+    return;
+  }
+  // Next seat that's still in and still here.
+  for (let k = 1; k <= t.order.length; k++) {
+    const i = (t.idx + k) % t.order.length;
+    const p = room.players.get(t.order[i]);
+    if (p && p.alive && p.connected) { t.idx = i; break; }
+  }
+  beginTurn(io, room);
+}
+
+function guessTurn(io, room, token, player, answer, allowWeb, forceMiss, viaWeb, at = Date.now()) {
+  const t = room.turn;
+  if (t.order[t.idx] !== token) return { error: "Hold on, it's not your turn yet." };
+  if (at > t.endsAt + 400) return { error: "Time's up." };
+  const verdict = forceMiss ? { ok: false, reason: "not_on_list" } : judge(room.question, answer, token, { record: false });
+  if (!verdict.ok && allowWeb && verdict.reason === "not_on_list" && learn.canCheck(room.question)) {
+    return { needsWeb: true, question: room.question };
+  }
+  if (verdict.ok && t.keys.has(verdict.answerKey)) {
+    const by = t.claimed.find((c) => c.key === verdict.answerKey);
+    io.to(room.code).emit("room:attempt", { playerId: token, taken: verdict.display });
+    return { ok: false, reason: "taken", display: verdict.display, by: by ? by.name : "" };
+  }
+  if (!verdict.ok) {
+    room.wrongCounts.set(token, (room.wrongCounts.get(token) || 0) + 1);
+    io.to(room.code).emit("room:attempt", { playerId: token, wrong: room.wrongCounts.get(token) });
+    return { ok: false, reason: verdict.reason };
+  }
+  judge(room.question, verdict.display, token, { record: true, learn: false });
+  const left = Math.max(0, t.endsAt - Date.now());
+  const points = Math.round(verdict.points * (1 + 0.2 * (left / t.durationMs)));
+  player.score += points;
+  player.bestTier = Math.max(player.bestTier, verdict.tier);
+  t.keys.add(verdict.answerKey);
+  t.points.set(token, (t.points.get(token) || 0) + points);
+  const claim = { playerId: token, name: player.name, display: verdict.display, tier: verdict.tier, points, key: verdict.answerKey, web: !!viaWeb };
+  t.claimed.push(claim);
+  io.to(room.code).emit("room:claim", { ...claim, key: undefined });
+  clearTimeout(room.timer);
+  advanceTurn(io, room);
+  return { ok: true, result: { display: verdict.display, tier: verdict.tier, points, typed: verdict.corrected ? verdict.typed : null, web: !!viaWeb, turns: true } };
+}
+
+function turnResults(room) {
+  const t = room.turn;
+  const results = [];
+  for (const p of room.players.values()) {
+    if (!t.order.includes(p.token)) continue;
+    const mine = t.claimed.filter((c) => c.playerId === p.token && c.display);
+    const best = mine.slice().sort((a, b) => b.tier - a.tier)[0];
+    const lost = t.lost.get(p.token) || 0;
+    results.push({
+      playerId: p.token,
+      name: p.name,
+      display: mine.length ? mine.map((c) => c.display).join(", ") : null,
+      tier: best ? best.tier : -1,
+      points: t.points.get(p.token) || 0,
+      jinx: false,
+      ms: 0,
+      lostLife: lost > 0,
+      lives: p.lives,
+      out: !p.alive && lost > 0,
+    });
+  }
+  return results.sort((a, b) => b.points - a.points);
+}
+
+function nextRound(io, room) {
+  room.round += 1;
+  if (room.round > MAX_ROUNDS) return endGame(io, room);
+  const id = pickNext(room.seq, room.pool, normOpts({ level: room.settings.level, cats: room.settings.cats }), room.avoid);
+  const q = id && topics.getQuestion(id);
+  if (!q) return endGame(io, room);
+  room.seq.ids.push(id);
+  room.avoid.set(q.base, -1); // never the same topic twice in one game
+  room.played.push(q.base);
+  if (room.played.length > 400) room.played.splice(0, room.played.length - 400);
+  room.question = q;
+  for (const p of room.players.values()) {
+    if (p.late && p.connected) { p.late = false; p.alive = true; p.lives = room.settings.lives; }
+  }
+  room.locked = new Map();
+  room.wrongCounts = new Map();
+  room.state = "question";
+  room.roundDurationMs = roundDuration(room);
+  room.roundStartedAt = Date.now();
+  room.roundEndsAt = room.roundStartedAt + room.roundDurationMs;
+
+  room.turn = null;
+  if (room.settings.mode === "turns") {
+    room.roundDurationMs = room.settings.timer * 1000;
+    room.roundEndsAt = room.roundStartedAt + room.roundDurationMs;
+    startTurns(io, room);
+    broadcastState(io, room);
+    io.to(room.code).emit("room:question", questionPayload(room));
+    return;
+  }
+
+  broadcastState(io, room);
+  io.to(room.code).emit("room:question", questionPayload(room));
+
+  clearTimeout(room.timer);
+  room.timer = setTimeout(() => revealRound(io, room), room.roundDurationMs + 250);
+}
+
+// How long the round's end waits for an online answer check that started in
+// time, so a slow lookup on school wifi doesn't throw away a good answer.
+const WEB_GRACE_MS = 5000;
+
+async function guess(io, socket, code, answer) {
+  const at = Date.now(); // when the guess arrived: the deadline is judged on this
+  const first = guessNow(io, socket, code, answer, true, false, false, at);
+  if (!first.needsWeb) return first;
+  // Not on the list: check it online, then try again. The round holds its
+  // ending for a few seconds while the check runs (see holdForWeb).
+  const room = rooms.get(code);
+  if (!room) return { error: "No active question." };
+  const token = socket.data.playerToken;
+  room.webPending = room.webPending || new Map();
+  room.webPending.set(token, (room.webPending.get(token) || 0) + 1);
+  let w = { ok: false };
+  try { w = await learn.check(first.question, answer); } catch (_) { w = { ok: false }; }
+  const left = (room.webPending.get(token) || 1) - 1;
+  if (left > 0) room.webPending.set(token, left); else room.webPending.delete(token);
+  if (w.ok && room.question === first.question) return guessNow(io, socket, code, answer, false, false, true, at);
+  return guessNow(io, socket, code, answer, false, true, false, at);
+}
+
+// True when the round (or turn) should wait a moment longer because an online
+// check is still running for a guess that came in before the clock ran out.
+function holdForWeb(room, token, endsAt) {
+  if (!room.webPending || !room.webPending.size) return false;
+  if (Date.now() > endsAt + WEB_GRACE_MS) return false;
+  return token ? room.webPending.has(token) : true;
+}
+
+function guessNow(io, socket, code, answer, allowWeb, forceMiss, viaWeb, at = Date.now()) {
+  const room = rooms.get(code);
+  if (!room || room.state !== "question") return { error: "No active question." };
+  const token = socket.data.playerToken;
+  const player = room.players.get(token);
+  if (!player) return { error: "You're not in this room." };
+  if (!player.alive) return { error: "You're out this game. Watch and cheer!" };
+  if (room.turn) return guessTurn(io, room, token, player, answer, allowWeb, forceMiss, viaWeb, at);
+  // A resend after a dropped reply: hand back the answer that already locked.
+  const had = room.locked.get(token);
+  if (had) return { ok: true, result: { display: had.display, tier: had.tier, points: had.points, typed: had.corrected ? had.typed : null, web: false, again: true } };
+  if (at > room.roundEndsAt + 400) return { error: "Time's up." };
+
+  const verdict = forceMiss ? { ok: false, reason: "not_on_list" } : judge(room.question, answer, token, { record: false });
+  if (!verdict.ok && allowWeb && verdict.reason === "not_on_list" && learn.canCheck(room.question)) {
+    return { needsWeb: true, question: room.question };
+  }
+  if (!verdict.ok) {
+    room.wrongCounts.set(token, (room.wrongCounts.get(token) || 0) + 1);
+    io.to(room.code).emit("room:attempt", { playerId: token, wrong: room.wrongCounts.get(token) });
+    return { ok: false, reason: verdict.reason };
+  }
+
+  const ms = Date.now() - room.roundStartedAt;
+  const lock = { ...verdict, ms };
+  room.locked.set(token, lock);
+  // Everyone sees THAT you locked in (and how fast), never WHAT: answers stay
+  // secret until the reveal, so nobody can copy or dodge a jinx.
+  io.to(room.code).emit("room:feed", { playerId: token, name: player.name, ms });
+  broadcastState(io, room);
+  maybeEndRound(io, room);
+  return { ok: true, result: { display: verdict.display, tier: verdict.tier, points: verdict.points, typed: verdict.corrected ? verdict.typed : null, web: !!viaWeb } };
+}
+
+function maybeEndRound(io, room) {
+  if (room.state !== "question") return;
+  if (room.turn) {
+    const cur = room.players.get(room.turn.order[room.turn.idx]);
+    if (!cur || !cur.alive || !cur.connected) { clearTimeout(room.timer); advanceTurn(io, room); }
+    return;
+  }
+  const waitingOn = [...room.players.values()].filter((p) => p.alive && p.connected && !room.locked.has(p.token));
+  const anyoneAlive = [...room.players.values()].some((p) => p.alive && p.connected);
+  if (anyoneAlive && waitingOn.length === 0) {
+    clearTimeout(room.timer);
+    // A short beat so the last answer's animation can land before the reveal.
+    room.timer = setTimeout(() => revealRound(io, room), 700);
+  }
+}
+
+function revealRound(io, room) {
+  if (room.state !== "question") return;
+  if (!room.turn && holdForWeb(room, null, room.roundEndsAt)) {
+    clearTimeout(room.timer);
+    room.timer = setTimeout(() => revealRound(io, room), 250);
+    return;
+  }
+  room.state = "reveal";
+  clearTimeout(room.timer);
+
+  // Record the locked answers for crowd rarity now that the round is over.
+  const keyCounts = new Map();
+  for (const lock of room.locked.values()) {
+    keyCounts.set(lock.answerKey, (keyCounts.get(lock.answerKey) || 0) + 1);
+  }
+  for (const [token, lock] of room.locked) {
+    judge(room.question, lock.display, token, { record: true, learn: false });
+  }
+
+  const results = room.turn ? turnResults(room) : [];
+  for (const p of room.turn ? [] : room.players.values()) {
+    if (!p.alive) continue;
+    p.played = (p.played || 0) + 1;
+    const lock = room.locked.get(p.token);
+    if (lock) {
+      const jinx = keyCounts.get(lock.answerKey) > 1;
+      // Speed bonus: up to +20% for a fast answer.
+      const speed = Math.max(0, 1 - lock.ms / room.roundDurationMs);
+      let points = Math.round(lock.points * (1 + 0.2 * speed));
+      if (jinx) points = Math.round(points / 2);
+      p.score += points;
+      p.bestTier = Math.max(p.bestTier, lock.tier);
+      results.push({
+        playerId: p.token,
+        name: p.name,
+        display: lock.display,
+        tier: lock.tier,
+        points,
+        jinx,
+        ms: lock.ms,
+        lostLife: false,
+        lives: p.lives,
+      });
+    } else {
+      p.lives -= 1;
+      if (p.lives <= 0) {
+        p.lives = 0;
+        p.alive = false;
+      }
+      results.push({
+        playerId: p.token,
+        name: p.name,
+        display: null,
+        tier: -1,
+        points: 0,
+        jinx: false,
+        lostLife: true,
+        lives: p.lives,
+        out: !p.alive,
+      });
+    }
+  }
+  results.sort((a, b) => b.points - a.points || a.ms - b.ms);
+
+  const aliveCount = [...room.players.values()].filter((p) => p.alive).length;
+  const outOfQuestions = room.settings.rounds > 0 && room.round >= room.settings.rounds;
+  const isFinal = outOfQuestions || (room.startedWith >= 2 ? aliveCount <= 1 : aliveCount === 0);
+  const shown = room.turn ? room.turn.claimed.filter((c) => c.display).map((c) => c.display) : results.filter((r) => r.display).map((r) => r.display);
+
+  room.lastReveal = {
+    round: room.round,
+    prompt: room.question.prompt,
+    results,
+    topAnswers: topAnswers(room.question, 5),
+    deepCuts: deepCuts(room.question, 3, shown),
+    mode: room.settings.mode,
+    claimed: room.turn ? room.turn.claimed.map(({ key, ...c }) => c) : null,
+    players: publicPlayerList(room),
+    isFinal,
+    revealMs: REVEAL_MS,
+  };
+  broadcastState(io, room);
+  io.to(room.code).emit("room:reveal", room.lastReveal);
+
+  // No auto-advance: everyone presses Next (or Enter/Space) when they're done
+  // looking, and the host can start without waiting for stragglers.
+  room.ready = new Set();
+  room.revealedAt = Date.now();
+  emitReady(io, room);
+}
+
+function readyNeeded(room) {
+  return [...room.players.values()].filter((p) => p.connected).map((p) => p.token);
+}
+function emitReady(io, room) {
+  const need = readyNeeded(room);
+  io.to(room.code).emit("room:readyState", { round: room.round, ready: need.filter((t) => room.ready && room.ready.has(t)), total: need.length });
+}
+function checkReady(io, room) {
+  if (room.state !== "reveal" || !room.ready) return;
+  const need = readyNeeded(room);
+  if (need.length && need.every((t) => room.ready.has(t))) {
+    clearTimeout(room.timer);
+    if (room.lastReveal && room.lastReveal.isFinal) endGame(io, room);
+    else nextRound(io, room);
+  }
+}
+function readyUp(io, socket, code) {
+  const room = rooms.get(code);
+  if (!room || room.state !== "reveal") return;
+  const token = socket.data.playerToken;
+  if (!room.players.has(token)) return;
+  if (!room.ready) room.ready = new Set();
+  room.ready.add(token);
+  emitReady(io, room);
+  checkReady(io, room);
+}
+
+function advanceNow(io, socket, code) {
+  const room = rooms.get(code);
+  if (!room || socket.data.playerToken !== room.hostToken) return;
+  if (room.state !== "reveal") return;
+  // The host can only skip stragglers after they've had a fair look at the results.
+  if (Date.now() - (room.revealedAt || 0) < HOST_SKIP_MS) return;
+  clearTimeout(room.timer);
+  if (room.lastReveal && room.lastReveal.isFinal) endGame(io, room);
+  else nextRound(io, room);
+}
+
+function endGame(io, room) {
+  clearTimeout(room.timer);
+  room.state = "final";
+  const standings = [...room.players.values()]
+    .map((p) => ({
+      id: p.token,
+      name: p.name,
+      score: p.score,
+      lives: p.lives,
+      alive: p.alive,
+      bestTier: p.bestTier,
+    }))
+    .sort((a, b) => Number(b.alive) - Number(a.alive) || b.score - a.score);
+  room.lastFinal = { standings, winner: standings[0] || null, rounds: room.round, ranked: !!room.settings.ranked };
+  broadcastState(io, room);
+  io.to(room.code).emit("room:final", room.lastFinal);
+  recordRanked(io, room);
+}
+
+// A ranked room with at least two players counts as a ranked dig for everyone
+// who played 3 or more questions. Each player gets their own result privately.
+function recordRanked(io, room) {
+  if (!room.settings.ranked || room.rankedDone || room.startedWith < 2) return;
+  room.rankedDone = true;
+  const ranked = require("./ranked");
+  const list = [...room.players.values()].filter((p) => p.rankId && p.played >= 3);
+  const receipts = ranked.recordRoom(list);
+  for (const p of list) {
+    const receipt = receipts.get(p.token);
+    if (!receipt || !p.connected || !p.id) continue;
+    io.to(p.id).emit("room:ranked", { receipt, after: ranked.statsFor(p.rankId), ...ranked.leaderboard(p.rankId, 0) });
+  }
+}
+
+// Brings a reconnecting socket's screen up to date with whatever is live right
+// now (mid-question, mid-reveal, or a finished game) instead of leaving them
+// stranded on a stale lobby screen after a dropped connection.
+function resumePlayer(io, socket, code) {
+  const room = rooms.get(code);
+  if (!room) return;
+  const token = socket.data.playerToken;
+
+  if (room.state === "question") {
+    socket.emit("room:question", {
+      ...questionPayload(room),
+      alreadyAnswered: room.locked.has(token) ? room.locked.get(token).display : null,
+      feed: [...room.locked].map(([t, l]) => ({
+        playerId: t,
+        name: room.players.get(t)?.name || "?",
+        ms: l.ms,
+      })),
+    });
+  } else if (room.state === "reveal" && room.lastReveal) {
+    socket.emit("room:reveal", room.lastReveal);
+    emitReady(io, room);
+  } else if (room.state === "final" && room.lastFinal) {
+    socket.emit("room:final", room.lastFinal);
+  }
+}
+
+function backToLobby(io, socket, code) {
+  const room = rooms.get(code);
+  if (!room || socket.data.playerToken !== room.hostToken) return;
+  if (room.state !== "final") return;
+  room.state = "lobby";
+  room.round = 0;
+  for (const [t, p] of room.players) {
+    if (!p.connected) room.players.delete(t);
+    else {
+      p.score = 0;
+      p.alive = false;
+      p.lives = 0;
+      p.late = false;
+    }
+  }
+  broadcastState(io, room);
+}
+
+// Rooms the host chose to list publicly, for the "Open rooms" list on the join screen.
+function openRooms() {
+  const out = [];
+  for (const room of rooms.values()) {
+    if (!room.settings.listed) continue;
+    const here = [...room.players.values()].filter((p) => p.connected);
+    if (!here.length || room.players.size >= MAX_PLAYERS) continue;
+    const host = room.players.get(room.hostToken);
+    out.push({ code: room.code, host: host ? host.name : "", players: here.length, state: room.state, mode: room.settings.mode, level: room.settings.level, ranked: !!room.settings.ranked, hostRank: host ? host.rankLabel || null : null, rating: host ? host.rating || 0 : 0 });
+  }
+  return out.sort((a, b) => Number(a.state !== "lobby") - Number(b.state !== "lobby") || b.players - a.players).slice(0, 20);
+}
+
+// The long-lived player id a device uses for ranked play, and its current rank
+// (shown in open rooms so people can find a game at their level).
+function setRankId(room, token, rankId) {
+  const p = room && room.players.get(token);
+  if (!p || !rankId) return;
+  p.rankId = String(rankId).slice(0, 64);
+  try {
+    const st = require("./ranked").statsFor(p.rankId);
+    p.rating = st.rating;
+    p.rankLabel = st.rank.key === "unranked" ? null : `${st.rank.name} ${st.rank.division}`.trim();
+  } catch (_) {}
+}
+
+module.exports = {
+  setRankId,
+  openRooms,
+  rooms,
+  createRoom,
+  joinRoom,
+  leaveRoom,
+  broadcastState,
+  stateFor,
+  updateSettings,
+  startGame,
+  guess,
+  advanceNow,
+  readyUp,
+  backToLobby,
+  resumePlayer,
+  setSeen,
+  restoreRoom,
+  DISCONNECT_GRACE_MS,
+};
+
+},
+"room-sockets.js": (module, require, __dirname, process) => {
+// Connects players to the live rooms in rooms.js: what each room event from a
+// browser does. The all-ages demo runs this same file inside the page, with
+// computer players (demo/rooms.js), so keep it free of server-only modules.
+const roomsApi = require("./rooms");
+
+// Quick emoji reactions, shown floating over everyone's screen.
+const REACTS = ["😂", "🔥", "😮", "👏", "💀", "🤯", "😭", "🫡"];
+
+function attach(io) {
+  io.on("connection", (socket) => {
+    socket.data.roomCode = null;
+    socket.data.playerToken = null;
+
+    // One seat per connection: switching to another room gives up the old seat
+    // (and stops this socket hearing the old room's events).
+    function leaveOther(nextCode) {
+      const prev = socket.data.roomCode;
+      if (!prev || prev === nextCode) return;
+      roomsApi.leaveRoom(io, socket, prev, { explicit: true });
+      socket.leave(prev);
+      socket.data.roomCode = null;
+    }
+
+    socket.on("room:create", ({ name, token, settings, seen, rankId } = {}, ack) => {
+      if (!token) return ack?.({ ok: false, error: "Missing player token." });
+      leaveOther(null);
+      const room = roomsApi.createRoom(socket, name, String(token), settings);
+      roomsApi.setSeen(room, String(token), seen);
+      roomsApi.setRankId(room, String(token), rankId);
+      ack?.({ ok: true, code: room.code });
+      roomsApi.broadcastState(io, room);
+    });
+
+    socket.on("room:join", ({ code, name, token, seen, rankId } = {}, ack) => {
+      if (!token) return ack?.({ ok: false, error: "Missing player token." });
+      const normalizedCode = String(code || "").trim().toUpperCase();
+      if (roomsApi.rooms.has(normalizedCode)) leaveOther(normalizedCode);
+      const result = roomsApi.joinRoom(socket, normalizedCode, name, String(token));
+      if (result.error) return ack?.({ ok: false, error: result.error });
+      roomsApi.setSeen(result.room, String(token), seen);
+      roomsApi.setRankId(result.room, String(token), rankId);
+      ack?.({ ok: true, code: normalizedCode, rejoined: !!result.rejoined, spectating: !!result.spectating });
+      roomsApi.broadcastState(io, result.room);
+      roomsApi.resumePlayer(io, socket, normalizedCode);
+    });
+
+    socket.on("room:restore", ({ token, name, snap, seen, rankId } = {}, ack) => {
+      if (!token) return ack?.({ ok: false, error: "Missing player token." });
+      leaveOther(String((snap && snap.code) || "").toUpperCase());
+      const r = roomsApi.restoreRoom(io, socket, String(token), name, snap);
+      if (r.error) return ack?.({ ok: false, error: r.error });
+      if (r.exists) {
+        const result = roomsApi.joinRoom(socket, r.code, name, String(token));
+        if (result.error) return ack?.({ ok: false, error: result.error });
+        roomsApi.setSeen(result.room, String(token), seen);
+        roomsApi.setRankId(result.room, String(token), rankId);
+        ack?.({ ok: true, code: r.code, rejoined: true });
+        roomsApi.broadcastState(io, result.room);
+        roomsApi.resumePlayer(io, socket, r.code);
+        return;
+      }
+      roomsApi.setSeen(r.room, String(token), seen);
+      roomsApi.setRankId(r.room, String(token), rankId);
+      ack?.({ ok: true, code: r.code, restored: true });
+      roomsApi.broadcastState(io, r.room);
+    });
+
+    socket.on("room:settings", (settings, ack) => {
+      const r = roomsApi.updateSettings(io, socket, socket.data.roomCode, settings || {});
+      ack?.(r.error ? { ok: false, error: r.error } : { ok: true });
+    });
+
+    socket.on("room:start", (_, ack) => {
+      const r = roomsApi.startGame(io, socket, socket.data.roomCode);
+      ack?.(r.error ? { ok: false, error: r.error } : { ok: true });
+    });
+
+    socket.on("room:guess", async ({ answer } = {}, ack) => {
+      const r = await roomsApi.guess(io, socket, socket.data.roomCode, answer);
+      ack?.(r.error ? { ok: false, error: r.error } : r);
+    });
+
+    // The client asks for a fresh copy of the room after its tab wakes up (a
+    // phone unlocking), in case it missed something while asleep.
+    socket.on("room:sync", (_, ack) => {
+      const code = socket.data.roomCode;
+      const room = code && roomsApi.rooms.get(code);
+      if (!room || !room.players.has(socket.data.playerToken)) return ack?.({ ok: false });
+      ack?.({ ok: true });
+      socket.emit("room:state", roomsApi.stateFor(room));
+      roomsApi.resumePlayer(io, socket, code);
+    });
+
+    socket.on("room:advanceNow", () => roomsApi.advanceNow(io, socket, socket.data.roomCode));
+    socket.on("room:ready", () => roomsApi.readyUp(io, socket, socket.data.roomCode));
+    socket.on("room:react", ({ e } = {}) => {
+      const code = socket.data.roomCode;
+      const room = code && roomsApi.rooms.get(code);
+      if (!room || !REACTS.includes(e)) return;
+      const now = Date.now();
+      if (now - (socket.data.lastReact || 0) < 700) return;
+      socket.data.lastReact = now;
+      const p = room.players.get(socket.data.playerToken);
+      if (!p) return;
+      io.to(code).emit("room:react", { e, playerId: p.token, name: p.name });
+    });
+    socket.on("room:lobby", () => roomsApi.backToLobby(io, socket, socket.data.roomCode));
+
+    socket.on("room:leave", () => {
+      if (socket.data.roomCode) {
+        roomsApi.leaveRoom(io, socket, socket.data.roomCode, { explicit: true });
+        socket.leave(socket.data.roomCode);
+        socket.data.roomCode = null;
+      }
+    });
+
+    socket.on("disconnect", () => {
+      if (socket.data.roomCode) roomsApi.leaveRoom(io, socket, socket.data.roomCode);
+    });
+  });
+}
+
+module.exports = { attach, REACTS };
+
 },
 "wordrules.js": (module, require, __dirname, process) => {
 module.exports = { applies: () => false, check: () => ({ ok: false }), ruleFor: () => null, isWord: () => false };
@@ -1277,6 +2521,13 @@ module.exports = { existsSync: () => false, readdirSync: () => ["demo.js"], read
         typed: v.corrected ? v.typed : null, web: false, topAnswers: topAnswers(q, 5), deepCuts: deepCuts(q, 3, [v.display]),
       };
     },
+    "/api/run/hint": (p) => {
+      const q = topics.getQuestion(p.get("qid") || "");
+      const picks = q ? deepCuts(q, 6).filter((d) => d.length >= 3 && d.length <= 28) : [];
+      if (!picks.length) return { mask: null };
+      const d = picks[Math.floor(Math.random() * picks.length)];
+      return { mask: d.split(" ").map((w) => [...w].map((c, i) => (i === 0 || !/[a-z0-9]/i.test(c) ? c : "_")).join(" ")).join("   ") };
+    },
     "/api/run/reveal": (p) => {
       const q = topics.getQuestion(p.get("qid") || "");
       return q && { topAnswers: topAnswers(q, 5), deepCuts: deepCuts(q, 3) };
@@ -1291,7 +2542,255 @@ module.exports = { existsSync: () => false, readdirSync: () => ["demo.js"], read
     const data = f && f(u.searchParams, opts && opts.body ? JSON.parse(opts.body) : {});
     return new Response(JSON.stringify(data || { error: "That isn't part of the demo." }), { status: data ? 200 : 404, headers: { "Content-Type": "application/json" } });
   };
-  // Rooms need the live server, so the demo has no connection to open.
-  window.io = () => ({ connected: true, on() {}, once() {}, off() {}, emit() {}, connect() {}, disconnect() {}, io: { on() {} } });
+  // Rooms and the Hideout need a name to show; the demo never asks for one.
+  try { localStorage.setItem("rarefy.name", '"You"'); } catch (_) {}
   window.RAREFY_ADS = { sample: true };
+})();
+
+// Live rooms in the demo. There's no server here, so the real room code
+// (server/rooms.js and server/room-sockets.js) runs inside the page and the
+// other seats go to computer players. Their names all end in "Bot".
+(function () {
+  const roomsApi = __req("rooms.js");
+  const topics = __req("topics/index.js");
+  const { REACTS } = __req("room-sockets.js");
+  const BOTS = [
+    { name: "Pip Bot", skill: 0.75, miss: 0.1 },
+    { name: "Juno Bot", skill: 1.25, miss: 0.14 },
+    { name: "Moss Bot", skill: 0.95, miss: 0.16 },
+    { name: "Opal Bot", skill: 1.6, miss: 0.18 },
+  ];
+
+  // ---- a socket.io stand-in: same calls, all in this page ----
+  const all = new Map(); // id -> server-side socket
+  let connectionHandler = null, nextId = 1;
+  const io = {
+    on(ev, fn) { if (ev === "connection") connectionHandler = fn; },
+    to: (where) => ({ emit(ev, data) { for (const s of all.values()) if (s.id === where || s.in.has(where)) s.emit(ev, data); } }),
+  };
+  // Returns both ends of a new connection. Messages are copied and arrive a
+  // moment later, like the real thing.
+  function connect() {
+    const up = {}, down = {};
+    const copy = (d) => (d === undefined ? undefined : JSON.parse(JSON.stringify(d)));
+    const run = (list, args) => (list || []).slice().forEach((f) => f(...args));
+    const server = {
+      id: "s" + nextId++, data: {}, in: new Set(),
+      on(ev, fn) { (up[ev] = up[ev] || []).push(fn); },
+      emit(ev, data) { const d = copy(data); setTimeout(() => run(down[ev], [d]), 0); },
+      join(r) { this.in.add(r); }, leave(r) { this.in.delete(r); },
+    };
+    const client = {
+      connected: true, id: server.id, io: { on() {} },
+      on(ev, fn) { (down[ev] = down[ev] || []).push(fn); return client; },
+      emit(ev, data, ack) { const d = copy(data); setTimeout(() => run(up[ev], [d, ack && ((r) => { const c = copy(r); setTimeout(() => ack(c), 0); })]), 0); return client; },
+      connect() {}, disconnect() {},
+      close() { run(up.disconnect, []); all.delete(server.id); },
+      hear(ev) { setTimeout(() => run(down[ev], []), 0); },
+    };
+    all.set(server.id, server);
+    connectionHandler(server);
+    return client;
+  }
+  __req("room-sockets.js").attach(io);
+
+  // ---- computer players ----
+  const pick = (list) => list[Math.floor(Math.random() * list.length)];
+  const wait = (lo, hi) => lo + Math.random() * (hi - lo);
+  function addBot(code, bot, delay) {
+    const token = "bot-" + bot.name.split(" ")[0].toLowerCase();
+    const s = connect();
+    let timer = 0, gone = false;
+    const later = (ms, fn) => { clearTimeout(timer); timer = setTimeout(() => { if (!gone) fn(); }, ms); };
+    const leave = () => { if (gone) return; gone = true; clearTimeout(timer); s.emit("room:leave"); setTimeout(() => s.close(), 50); };
+    // Better players look further down the list, where the rarer answers are.
+    function answer(tries) {
+      const room = roomsApi.rooms.get(code);
+      if (gone || !room || !room.question) return;
+      const list = room.question.answers.filter((a) => !a.tags.includes("trap"));
+      const at = Math.floor(Math.min(list.length, 400) * Math.pow(Math.random(), 2.4 / bot.skill));
+      s.emit("room:guess", { answer: list[Math.min(at, list.length - 1)].names[0] }, (r) => {
+        if (r && !r.ok && r.reason && tries > 0) later(wait(400, 1200), () => answer(tries - 1));
+      });
+    }
+    s.on("room:question", (q) => {
+      if (q.mode === "turns") { takeTurn(q.turn); return; }
+      if (Math.random() < bot.miss) return; // stuck: the clock runs out and it costs a life
+      later(q.durationMs * wait(0.2, 0.75), () => answer(3));
+    });
+    const takeTurn = (t) => { if (t && t.playerId === token && Math.random() >= bot.miss) later(Math.min(t.durationMs * 0.7, wait(1800, 5000)), () => answer(4)); };
+    s.on("room:turn", takeTurn);
+    s.on("room:reveal", (rv) => {
+      later(wait(1500, 3500), () => s.emit("room:ready"));
+      const mine = rv.results.find((r) => r.playerId === token);
+      const best = Math.max(...rv.results.map((r) => r.tier));
+      if (Math.random() < 0.35) setTimeout(() => { if (!gone) s.emit("room:react", { e: mine && !mine.display ? pick(["😭", "💀"]) : best >= 4 ? pick(["🤯", "😮", "🔥"]) : pick(REACTS.slice(0, 4)) }); }, wait(600, 2200));
+    });
+    s.on("room:state", (st) => { if (!st.players.some((p) => !p.id.startsWith("bot-") && p.connected)) leave(); });
+    s.on("room:closed", leave);
+    setTimeout(() => s.emit("room:join", { code, name: bot.name, token }, (r) => { if (!r || !r.ok) leave(); }), delay);
+  }
+
+  // The page's own connection. Bots drop in whenever it opens a room.
+  let page = null;
+  window.io = () => {
+    if (page) return page;
+    page = connect();
+    const emit = page.emit;
+    page.emit = (ev, data, ack) => {
+      if (ev !== "room:create" && ev !== "room:restore") return emit(ev, data, ack);
+      return emit(ev, data, (r) => {
+        if (ack) ack(r);
+        if (r && r.ok) BOTS.forEach((b, i) => addBot(r.code, b, ev === "room:create" ? 700 + i * 800 : 0));
+      });
+    };
+    page.hear("connect");
+    return page;
+  };
+})();
+
+// The Hideout in the demo: the real block world (public/blox-core.js), running
+// in this page for one player, with four computer neighbours. They walk
+// around town, wave back, sell things on the trade board and accept fair trades.
+(function () {
+  const NAMES = [["Pip Bot", "mint"], ["Juno Bot", "wizard"], ["Moss Bot", "sunset"], ["Opal Bot", "party"]];
+  const STOCK = [
+    [["pastel_pink", 24], ["honeycomb", 16], ["lamp", 32], ["glint_block", 2]],
+    [["starry", 12], ["neon_cyan", 10], ["stone_bricks", 64], ["galaxy", 3]],
+    [["leafy", 64], ["mossy_bricks", 20], ["jade", 12], ["flowers", 48]],
+    [["ice_crystal", 14], ["marble", 32], ["rainbow", 4], ["checker", 24]],
+  ];
+
+  // Each neighbour's plot is 16 x 16. y = 0 is the first block above the grass.
+  function builds(BY) {
+    const plot = (draw) => {
+      const cells = new Map();
+      draw((x, y, z, key) => { if (x >= 0 && x < 16 && z >= 0 && z < 16 && y >= -1) cells.set(x + 16 * (z + 16 * (y + 6)), BY[key].id); });
+      return [...cells].sort((a, b) => a[0] - b[0]).map(([at, id]) => [at, 1, id]);
+    };
+    return [
+      plot((put) => { // a cottage with a flower garden
+        for (let x = 3; x <= 12; x++) for (let z = 4; z <= 11; z++) {
+          put(x, -1, z, "planks");
+          const edge = x === 3 || x === 12 || z === 4 || z === 11, corner = (x === 3 || x === 12) && (z === 4 || z === 11);
+          if (edge) for (let y = 0; y < 4; y++) put(x, y, z, corner ? "log" : y === 0 ? "stone_bricks" : y < 3 && (x + z) % 3 === 0 ? "glass" : "birch_planks");
+        }
+        for (const z of [4, 11]) for (const y of [0, 1]) for (const x of [7, 8]) put(x, y, z, "glass");
+        for (let k = 0; k <= 5; k++) for (let x = 2; x <= 13; x++) { put(x, 4 + k, 3 + k, "roof_red"); put(x, 4 + k, 12 - k, "roof_red"); if (x === 3 || x === 12) for (let z = 4 + k; z <= 11 - k; z++) put(x, 4 + k, z, "birch_planks"); }
+        for (let y = 5; y < 11; y++) put(11, y, 6, "bricks");
+        for (const [x, z] of [[1, 1], [14, 1], [1, 14], [14, 14]]) { put(x, 0, z, "log"); put(x, 1, z, "lamp"); }
+        for (let x = 2; x < 14; x++) for (const z of [1, 14]) if (x < 6 || x > 9) put(x, 0, z, x % 2 ? "flowers" : "leafy");
+        put(7, 2, 7, "lamp");
+      }),
+      plot((put) => { // a round tower with a blue roof
+        for (let x = 0; x < 16; x++) for (let z = 0; z < 16; z++) {
+          const d = Math.hypot(x - 7.5, z - 7.5);
+          if (d < 5.2) put(x, -1, z, "smooth_stone");
+          if (d >= 4.1 && d < 5.2) for (let y = 0; y < 11; y++) put(x, y, z, (y === 4 || y === 8) && (x + z) % 4 === 1 ? "lamp" : (x * 7 + y * 5 + z * 3) % 11 === 0 ? "mossy_bricks" : "stone_bricks");
+          if (d >= 5.2 && d < 6.3) { put(x, 11, z, "stone_bricks"); if ((x + z) % 2) put(x, 12, z, "stone_bricks"); }
+          for (let k = 0; k < 7; k++) if (d < 5.4 - k * 0.8 && d >= 4.2 - k * 0.8) put(x, 11 + k, z, "roof_blue");
+        }
+        put(7, 18, 7, "gold_bricks"); put(7, 19, 7, "starry");
+        for (const y of [0, 1, 2]) for (const x of [7, 8]) { put(x, y, 3, y === 2 ? "dark_planks" : "glass"); put(x, y, 12, y === 2 ? "dark_planks" : "glass"); }
+      }),
+      plot((put) => { // a giant blossom tree with lanterns
+        for (let y = 0; y < 9; y++) for (const [x, z] of [[7, 7], [8, 7], [7, 8], [8, 8]]) put(x, y, z, "log");
+        for (const [x, z] of [[6, 7], [9, 8], [7, 9], [8, 6]]) { put(x, 0, z, "log"); put(x, 1, z, "log"); }
+        for (let x = 0; x < 16; x++) for (let y = 6; y < 17; y++) for (let z = 0; z < 16; z++) {
+          const d = Math.hypot(x - 7.5, (y - 11) * 1.35, z - 7.5) + ((x * 13 + y * 7 + z * 5) % 5) * 0.16;
+          if (d < 6.9 && d > 4.6) put(x, y, z, (x + y * 2 + z) % 7 === 0 ? "pastel_lemon" : (x * 3 + y + z * 2) % 3 ? "pastel_pink" : "wool_white");
+        }
+        for (const [x, z] of [[4, 4], [11, 5], [4, 11], [11, 11]]) { put(x, 5, z, "lamp"); put(x, 6, z, "planks"); }
+        for (let x = 2; x < 14; x++) for (let z = 2; z < 14; z++) if ((x * 5 + z * 3) % 7 === 0 && Math.hypot(x - 7.5, z - 7.5) > 3) put(x, -1, z, "pastel_pink");
+      }),
+      plot((put) => { // a floating crystal over a marble pool
+        for (let x = 1; x < 15; x++) for (let z = 1; z < 15; z++) {
+          const e = Math.max(Math.abs(x - 7.5), Math.abs(z - 7.5));
+          put(x, -1, z, e > 5 ? "marble" : (x + z) % 2 ? "neon_cyan" : "starry");
+          if (e > 6) put(x, 0, z, "marble");
+        }
+        for (const [x, z] of [[1, 1], [14, 1], [1, 14], [14, 14]]) { for (let y = 1; y < 5; y++) put(x, y, z, "marble"); put(x, 5, z, "gold_bricks"); put(x, 6, z, "lamp"); }
+        for (let x = 0; x < 16; x++) for (let y = 2; y < 16; y++) for (let z = 0; z < 16; z++) {
+          const d = Math.abs(x - 7.5) + Math.abs(z - 7.5) + Math.abs(y - 9) * 0.78;
+          if (d < 5.4) put(x, y, z, d < 3.4 ? "prism_core" : (x + y + z) % 5 === 0 ? "rainbow" : "ice_crystal");
+        }
+      }),
+    ];
+  }
+
+  function join(hub, C) {
+    const { BLOCKS, BY, TOWN, PLAZA } = C;
+    const bots = new Map(), pages = hub.out.one;
+    const plans = builds(BY);
+    hub.out.one = (id, ev, d) => { const b = bots.get(id); if (b) b.hear(ev, d); else pages(id, ev, d); };
+    const everyone = hub.out.all;
+    hub.out.all = (ev, d, except, v) => {
+      everyone(ev, d, except, v);
+      // someone said something or waved: the nearest neighbour answers
+      const from = d && hub.byPub.get(d.id);
+      if ((ev !== "chat" && ev !== "emote") || !from || bots.has(from)) return;
+      const p = hub.players.get(from), near = [...bots.values()].sort((a, b) => Math.hypot(a.p.x - p.x, a.p.z - p.z) - Math.hypot(b.p.x - p.x, b.p.z - p.z))[0];
+      setTimeout(() => near.act(ev === "emote" ? "emote" : "chat", ev === "emote" ? { e: d.e } : { k: [0, 5, 6, 9][Math.floor(Math.random() * 4)] }), 1100);
+    };
+
+    // Two walk loops: one inside the town square, one on the path around it.
+    const x = TOWN.x0, z = TOWN.z0, loops = [
+      [[4.5, 8.5], [15.5, 8.5], [16.5, 11.5], [4.5, 11.5]],
+      [[-0.5, -0.5], [20.5, -0.5], [20.5, 20.5], [-0.5, 20.5]],
+    ].map((l) => l.map(([a, b]) => [x + a, z + b]));
+
+    NAMES.forEach(([name, look], i) => {
+      const id = "demobot" + i;
+      const inv = STOCK[i].map(([k, n]) => [BY[k].id, n]);
+      hub.join({ id, name, look, inv, coins: 5000, base: plans[i] });
+      const p = hub.players.get(id), loop = loops[i % 2];
+      let leg = i >> 1 ? 2 : 0, rest = 0, offered = "";
+      const act = (ev, d) => hub.handle(id, ev, d);
+      [p.x, p.z] = loop[leg]; p.y = PLAZA; p.moved = true;
+      // half of the first three stacks go up for sale
+      STOCK[i].slice(0, 3).forEach(([k, n]) => act("list", { id: BY[k].id, n: n / 2, price: Math.round((n / 2) * C.value(BY[k]) * 0.8) }));
+
+      const worth = (o) => o.coins + o.items.reduce((s, [v, n]) => s + C.value(BLOCKS[v]) * n, 0);
+      function trade(t) {
+        // pay coins for blocks, or hand over the best block that the coins cover
+        const key = JSON.stringify(t.theirs), total = worth(t.theirs);
+        if (!total) return;
+        if (key !== offered) {
+          offered = key;
+          let coins = 0, items = [];
+          if (t.theirs.items.length) coins = Math.min(p.coins, Math.round(total * 0.9));
+          else {
+            const s = p.inv.filter(Boolean).filter(([v]) => C.value(BLOCKS[v]) <= total).sort((a, b) => C.value(BLOCKS[b[0]]) - C.value(BLOCKS[a[0]]))[0];
+            if (!s) return;
+            items = [[s[0], Math.min(s[1], Math.floor(total / C.value(BLOCKS[s[0]])))]];
+          }
+          setTimeout(() => act("tradeOffer", { items, coins }), 900);
+        } else if (!t.okMine && worth(t.mine)) setTimeout(() => act("tradeOk"), 700);
+      }
+      function hear(ev, d) {
+        if (ev === "tradeAsk") setTimeout(() => { offered = ""; rest = Date.now() + 60000; act("tradeAnswer", { from: d.from, yes: true }); }, 1200);
+        else if (ev === "trade") trade(d);
+        else if (ev === "tradeEnd" || ev === "tradeDone") { rest = Date.now() + 2000; if (ev === "tradeDone") act("emote", { e: "cheer" }); }
+      }
+      function walk() {
+        if (Date.now() < rest) return;
+        const [tx, tz] = loop[leg], dx = tx - p.x, dz = tz - p.z, far = Math.hypot(dx, dz), step = Math.min(far, 0.42);
+        if (far < 0.05) {
+          leg = (leg + 1) % loop.length;
+          rest = Date.now() + 1500 + Math.random() * 6000;
+          if (Math.random() < 0.4) act("emote", { e: ["wave", "dance", "hop", "sit"][Math.floor(Math.random() * 4)] });
+          return;
+        }
+        act("pos", { x: p.x + (dx / far) * step, y: PLAZA, z: p.z + (dz / far) * step, yaw: Math.atan2(-dx, -dz), pitch: 0, held: inv[0][0] });
+      }
+      bots.set(id, { p, hear, act });
+      setInterval(walk, 150);
+    });
+  }
+
+  window.HideoutGuests = {
+    join,
+    status: "Preview · 4 computer neighbours",
+    hello: "This is a <b>one-player preview</b>, so your neighbours are computer players. In the full game, everyone shares one live world.",
+  };
 })();

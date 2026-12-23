@@ -1,15 +1,17 @@
 // Ad spots, numbered the way companies see them:
 //   1 and 2  left and right of the game, on wide windows only (made here)
 //   3        the end screen on phones and small windows (<aside class="ad-slot">)
+//   4        a billboard in the Hideout's town square (part of the 3D world)
 // The side spots sit in the empty space beside the game. They never cover it,
 // never move, and stay away from phones and the Hideout.
 //
 // Off by default: with no ad set, every spot stays hidden and takes no space.
 //   window.RAREFY_ADS = { sample: true }     made-up sample ads in every spot
-//   window.RAREFY_ADS = {                    real picture ads, any of the three
+//   window.RAREFY_ADS = {                    real picture ads, any of the four
 //     left:  { tall, short, link, alt },     tall is 300x600, short is 300x250
 //     right: { tall, short, link, alt },     (short shows on low windows)
 //     end:   { short, link, alt },
+//     billboard: { short },                  can't be clicked, it's scenery
 //   }
 // Adding ?ads=sample to the address shows the samples too, for pictures.
 //
@@ -180,5 +182,38 @@
     slot.dataset.ready = "1";
     build(slot, "end");
   }
-  window.Ads = { fill };
+
+  // Spot 4: a billboard at the south edge of the town square, behind the crate
+  // shrine, facing the spot where players arrive in town. The picture is drawn onto a canvas, then hung in the scene.
+  function billboard(THREE, scene, C) {
+    const ad = ads.sample ? { short: () => bookArt("adb", 250) } : ads.billboard;
+    if (!ad || !ad.short) return;
+    const cv = document.createElement("canvas"), g = cv.getContext("2d");
+    cv.width = 900; cv.height = 750;
+    const img = new Image();
+    if (!ads.sample) img.crossOrigin = "anonymous";
+    img.onload = async () => {
+      g.drawImage(img, 0, 0, 900, 750);
+      if (ads.sample) { // pictures made from SVG can't use the page's fonts, so the words go on here
+        try { await document.fonts.load("700 66px Fredoka"); } catch (_) {}
+        g.fillStyle = "#0b3552"; g.font = "700 66px Fredoka, sans-serif"; g.fillText("Lanternfish Books", 48, 624);
+        g.fillStyle = "#4a7183"; g.font = "600 38px Inter, sans-serif"; g.fillText("Ad spot 4 · sample", 48, 692);
+      }
+      const tex = new THREE.CanvasTexture(cv);
+      tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4;
+      const x = C.TOWN.x0 + 10, z = C.TOWN.z0 + 18.5, y = C.PLAZA;
+      const wood = new THREE.MeshLambertMaterial({ color: "#6d4a2f" });
+      const box = (w, h, d, px, py, pz) => { const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), wood); m.position.set(px, py, pz); scene.add(m); };
+      box(0.35, 4, 0.35, x - 2.6, y + 2, z); box(0.35, 4, 0.35, x + 2.6, y + 2, z);
+      box(7.6, 6.4, 0.3, x, y + 6.6, z);
+      const face = new THREE.Mesh(new THREE.PlaneGeometry(7.2, 6), new THREE.MeshBasicMaterial({ map: tex }));
+      face.position.set(x, y + 6.6, z - 0.17);
+      face.rotation.y = Math.PI;
+      scene.add(face);
+    };
+    img.src = ads.sample
+      ? "data:image/svg+xml;charset=utf-8," + encodeURIComponent(ad.short().replace("<svg ", '<svg xmlns="http://www.w3.org/2000/svg" width="900" height="750" ').replace(/<text[\s\S]*?<\/text>/g, ""))
+      : ad.short;
+  }
+  window.Ads = { fill, billboard };
 })();

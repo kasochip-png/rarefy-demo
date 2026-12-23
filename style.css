@@ -1313,3 +1313,5 @@ body.bx-touch-on .bx-gtrack { top: 98px; max-width: 220px; font-size: 11.5px; }
   .ad-side.has-tall .ad-short { display: none; }
 }
 a.how-link { text-decoration: none; }
+/* The podium holds places 1 to 3, so the list under it starts at 4. */
+#final-standings { counter-reset: rank 3; }

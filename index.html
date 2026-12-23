@@ -4,7 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <meta name="theme-color" content="#0d0a1f" />
-<meta name="description" content="Rarefy: name anything that fits. The rarer your answer, the rarer the gem you dig up." />
+<meta name="description" content="Rarefy: name anything that fits. The rarer your answer, the rarer the gem you dig up. Play solo, daily, or live with friends." />
 <title>Rarefy — rare answers win gems</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cpolygon points='32,4 58,24 32,60 6,24' fill='%23a970ff'/%3E%3Cpolygon points='32,4 44,24 32,60 20,24' fill='%23d9c2ff'/%3E%3C/svg%3E" />
 <link rel="stylesheet" href="style.css" />
@@ -54,7 +54,20 @@
         <span class="menu-icon">∞</span>
         <span class="menu-text"><strong>Unlimited</strong><span>3 lives. How deep can you go?</span></span>
       </button>
-      
+      <div class="menu-row">
+        <button class="menu-btn" data-action="create">
+          <span class="menu-icon">👥</span>
+          <span class="menu-text"><strong>Live rooms</strong><span>Last one standing wins. Try it here with computer players</span></span>
+        </button>
+        <button class="menu-btn hideout" data-action="hideout">
+          <span class="menu-icon">⌂</span>
+          <span class="menu-text"><strong>Hideout</strong><span id="hideout-sub">A 3D block world to build and trade in</span></span>
+        </button>
+      </div>
+      <button class="menu-btn big" data-action="profile">
+          <span class="menu-icon">◆</span>
+          <span class="menu-text"><strong>Your Glint</strong><span id="profile-sub">Unlock new looks as you dig</span></span>
+        </button>
     </div>
 
     <p class="version-tag" id="version-tag"></p>
@@ -142,6 +155,8 @@
       <li><b>Run out of time and you lose a life.</b> The clock gets a little shorter every question, or pick your own time with − and +. When you're done looking at the results, press Next, Enter or Space.</li>
       <li><b>Every point digs you a metre deeper.</b> Common answers get a shovel; deep cuts get the jet excavator. Glint drills down through topsoil, stone, crystal caverns and magma toward the core, picking up fossils and gems on the way.</li>
       <li><b>Typos are fine.</b> Close spellings, plurals, sound-alikes and last names get corrected for you, as long as it's clear which answer you meant.</li>
+      <li><b>With friends,</b> everyone sees answers land live. Matching someone's answer is a <i>jinx</i> and halves both scores. The last player standing wins.</li>
+      <li><b>Hot Seat rooms</b> share one prompt and take turns. Every answer can only be used once, so the easy ones go fast. Freeze until your clock runs out and you lose a heart.</li>
     </ol>
     <div class="tier-legend" id="tier-legend"></div>
     <p class="muted small credits">Answer lists include city data from GeoNames (CC BY 4.0), US baby-name data from the Social Security Administration, word frequencies from SUBTLEX-US, rhymes from the CMU Pronouncing Dictionary, word senses from Princeton WordNet 3.1, Minecraft data from PrismarineJS minecraft-data, place names from USGS GNIS and OurAirports, Olympic, music, movie, book, LEGO and wine datasets shared through TidyTuesday, Book-Crossing, goodbooks-10k and Amazon book listings (Iwana et al.), Steam, BoardGameGeek, the Historical Marker Database, MovieTweetings, Open Psychometrics, the Name Suggestion Index, place names from Overture Maps Foundation (CDLA-Permissive-2.0).</p>
@@ -205,6 +220,97 @@
     </div>
   </section>
 
+  <!-- HIDEOUT: The Deep, a shared mining world -->
+  <section class="screen" id="screen-hideout">
+    <div class="bx-stage" id="bx-stage">
+      <canvas id="bx-canvas" tabindex="0" aria-label="Glint's Hideout, a shared 3D block world. WASD to move, mouse to look, left click to break, right click to build."></canvas>
+      <div class="bx-vig" aria-hidden="true"></div>
+      <div class="bx-cross" id="bx-cross"></div>
+      <div class="bx-hud">
+        <div class="bx-top">
+          <div class="dp-group">
+            <button class="dp-chip bx-exit" id="bx-exit" aria-label="Leave the Hideout">✕</button>
+            <span class="dp-chip" id="bx-status">Connecting…</span>
+            <span class="dp-chip" id="bx-where"></span>
+          </div>
+          <div class="dp-group">
+            <span class="dp-chip dp-coins" title="Coins"><span class="dp-coin"></span><b id="bx-coins">0</b></span>
+          </div>
+        </div>
+        <div class="bx-side" id="bx-side">
+          <button class="dp-btn" data-bx="bag" title="Bag (E)"><span class="dp-i">🎒</span><span class="dp-l">Bag</span><kbd>E</kbd></button>
+          <button class="dp-btn" data-bx="board" title="Trade board (B)"><span class="dp-i">📜</span><span class="dp-l">Trades</span><kbd>B</kbd></button>
+          <button class="dp-btn bx-crate-btn" data-bx="crates" title="Crates (G)"><span class="dp-i">🎁</span><span class="dp-l">Crates</span><kbd>G</kbd><i class="bx-dot" id="bx-daily-dot" hidden></i></button>
+          <button class="dp-btn bx-builds-btn" id="bx-builds-btn" data-bx="builds" title="Saved builds (U)" hidden><span class="dp-i">🏗</span><span class="dp-l">Builds</span><kbd>U</kbd><i class="bx-count" id="bx-builds-n">0</i></button>
+          <button class="dp-btn" data-bx="people" title="Players and invites (P)"><span class="dp-i">👥</span><span class="dp-l">People</span><kbd>P</kbd></button>
+          <button class="dp-btn" data-bx="home" title="Go to your plot (R)"><span class="dp-i">⌂</span><span class="dp-l">Home</span><kbd>R</kbd></button>
+          <button class="dp-btn" data-bx="town" title="Go to town (T)"><span class="dp-i">⛺</span><span class="dp-l">Town</span><kbd>T</kbd></button>
+          <button class="dp-btn" data-bx="chat" title="Chat and emotes (C or Enter)"><span class="dp-i">💬</span><span class="dp-l">Chat</span><kbd>C</kbd></button>
+          <button class="dp-btn" data-bx="help" title="How to play (H)"><span class="dp-i">?</span><span class="dp-l">Help</span><kbd>H</kbd></button>
+          <button class="dp-btn bx-desk" data-bx="view" title="Switch camera (V)"><span class="dp-i">👁</span><span class="dp-l">View</span><kbd>V</kbd></button>
+        </div>
+      </div>
+      <button class="dp-prompt" id="bx-prompt" hidden></button>
+      <div class="bx-bottom">
+        <div class="dp-held" id="bx-held"></div>
+        <div class="bx-hotbar" id="bx-hotbar"></div>
+      </div>
+      <div class="dp-toasts" id="bx-toasts" aria-live="polite"></div>
+      <div class="bx-feed" id="bx-feed" hidden></div>
+      <div class="bx-ghost" id="bx-ghost" hidden>
+        <p id="bx-ghost-text"></p>
+        <p class="bx-ghost-keys muted small">Aim where it goes · <kbd>R</kbd> turn · scroll or <kbd>Z</kbd>/<kbd>X</kbd> down/up · click to place · <kbd>Esc</kbd> cancel</p>
+        <div class="bx-ghost-btns">
+          <button class="secondary small" data-gh="turn" aria-label="Turn it">↻ Turn</button>
+          <button class="secondary small" data-gh="down" aria-label="Move it down">▼</button>
+          <button class="secondary small" data-gh="up" aria-label="Move it up">▲</button>
+          <button class="primary small" data-gh="place" id="bx-ghost-place">Place here</button>
+          <button class="secondary small" data-gh="cancel">Cancel</button>
+        </div>
+      </div>
+      <div class="bx-click" id="bx-click" hidden><div><b>Click to play</b><span>Esc frees your mouse</span></div></div>
+      <div class="bx-touch" id="bx-touch" hidden>
+        <div class="bx-stick" id="bx-stick"><i id="bx-knob"></i></div>
+        <div class="bx-tbtns">
+          <button id="bx-mode" class="bx-mode" aria-label="Switch between building and breaking">⛏<small>Break</small></button>
+          <button id="bx-jump" class="bx-jump" aria-label="Jump">▲</button>
+          <button id="bx-undo" class="bx-undo" aria-label="Undo your last block">↶<small>Undo</small></button>
+        </div>
+      </div>
+
+      <div class="dp-panel side" id="bx-bag" hidden><div class="dp-card"><header><h3>Bag</h3><button class="dp-x" data-close aria-label="Close">✕</button></header><div class="dp-body" id="bx-bag-body"></div></div></div>
+      <div class="dp-panel" id="bx-market" hidden><div class="dp-card wide"><header><h3>Market stall</h3><button class="dp-x" data-close aria-label="Close">✕</button></header>
+        <nav class="dp-tabs"><button class="dp-tab" data-mtab="sell">Sell</button><button class="dp-tab" data-mtab="buy">Buy blocks</button></nav>
+        <div class="dp-body" id="bx-market-body"></div></div></div>
+      <div class="dp-panel" id="bx-board" hidden><div class="dp-card wide"><header><h3>Trade board</h3><button class="dp-x" data-close aria-label="Close">✕</button></header>
+        <nav class="dp-tabs"><button class="dp-tab" data-btab="browse">Browse</button><button class="dp-tab" data-btab="wanted">Wanted</button><button class="dp-tab" data-btab="sell">Sell an item</button><button class="dp-tab" data-btab="mine">Mine</button></nav>
+        <div class="dp-body" id="bx-board-body"></div></div></div>
+      <div class="dp-panel" id="bx-crates" hidden><div class="dp-card wide"><header><h3>Crate shrine</h3><button class="dp-x" data-close aria-label="Close">✕</button></header><div class="dp-body" id="bx-crates-body"></div></div></div>
+      <div class="dp-panel side" id="bx-people" hidden><div class="dp-card"><header><h3>People</h3><button class="dp-x" data-close aria-label="Close">✕</button></header><div class="dp-body" id="bx-people-body"></div></div></div>
+      <div class="dp-panel" id="bx-trade" hidden><div class="dp-card wide"><header><h3 id="bx-trade-title">Trade</h3><button class="dp-x" data-close aria-label="Cancel trade">✕</button></header><div class="dp-body" id="bx-trade-body"></div></div></div>
+      <div class="dp-panel side" id="bx-builds" hidden><div class="dp-card"><header><h3>Saved builds</h3><button class="dp-x" data-close aria-label="Close">✕</button></header><div class="dp-body" id="bx-builds-body"></div></div></div>
+      <div class="dp-panel side" id="bx-chat" hidden><div class="dp-card"><header><h3>Chat and emotes</h3><button class="dp-x" data-close aria-label="Close">✕</button></header><div class="dp-body dp-chatgrid" id="bx-chat-body"></div></div></div>
+      <div class="dp-panel" id="bx-reveal" hidden><div class="dp-card bx-reveal-card"><div class="dp-body" id="bx-reveal-body"></div></div></div>
+      <div class="dp-panel" id="bx-help" hidden><div class="dp-card wide"><header><h3>Welcome to the Hideout</h3><button class="dp-x" data-close aria-label="Close">✕</button></header><div class="dp-body dp-help">
+        <p class="dp-lead">In the full game this is one shared, live block world for everyone. Here your neighbours are computer players. Build on your own plot, collect rare blocks from crates, and <b>trade</b> with other players to get the ones you want.</p>
+        <div class="dp-help-grid">
+          <div class="bx-keys"><h4>Move</h4><p><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> walk · <kbd>Space</kbd> jump · <kbd>Shift</kbd> sprint · mouse to look</p></div>
+          <div class="bx-keys"><h4>Build</h4><p><b>Right-click</b> places the block you hold (the see-through block shows where) · <b>hold left-click</b> breaks one · <kbd>1</kbd>–<kbd>9</kbd> or scroll picks a block · <b>middle-click</b> or <kbd>Q</kbd> grabs the block you look at · <kbd>Ctrl</kbd>+<kbd>Z</kbd> undoes</p></div>
+          <div class="bx-keys"><h4>Trade</h4><p>Walk up to someone and press <kbd>F</kbd> to offer a trade, or post items on the <b>Trade board</b> <kbd>B</kbd>. They sell even while you're away.</p></div>
+          <div class="bx-keys"><h4>Crates</h4><p>Rare trivia answers earn gems. Spend them on crates at the shrine <kbd>G</kbd> for Rare, Epic and Legendary blocks. One free crate every day!</p></div>
+          <div class="dp-touch-help"><h4>On a phone</h4><p>Left stick walks, drag anywhere else to look. Tap a block to use the ⛏/🧱 mode, hold to keep going. In 🧱 mode a see-through block shows where it lands. ↶ undoes your last block. ▲ jumps. Up top: 🎒 bag, 📜 trade board, 🎁 crates, 👥 people (tap Go to to jump to a friend), ⌂ home, ⛺ town, 💬 chat and emotes.</p></div>
+          <div class="dp-touch-help"><h4>Trade</h4><p>Walk up to someone and tap the prompt to offer a trade, or post items on the 📜 trade board. They sell even while you're away.</p></div>
+          <div class="dp-touch-help"><h4>Crates</h4><p>Rare trivia answers earn gems. Spend them on 🎁 crates for Rare, Epic and Legendary blocks. One free crate every day!</p></div>
+          <div class="bx-keys"><h4>Get around</h4><p><kbd>R</kbd> home · <kbd>T</kbd> town · <kbd>P</kbd> people and invites · <kbd>U</kbd> saved builds · <kbd>V</kbd> camera</p></div>
+        </div>
+        <p class="muted small">Your plot, your bag and the things you build in the wild save in this browser. When the world restarts, your plot comes back by itself and wild builds wait in 🏗 <b>Builds</b> so you can place them again anywhere.</p>
+        <button class="primary" id="bx-help-ok">Let's build</button>
+      </div></div></div>
+      <div class="dp-loading" id="bx-loading" hidden><div class="dp-spinner"></div><p id="bx-loading-text">Loading the world…</p></div>
+    </div>
+  </section>
+
+  <!-- SOLO PLAY (Unlimited, Daily, Challenge) -->
   <section class="screen" id="screen-play">
     <div class="hud">
       <div class="hud-left">
@@ -281,6 +387,7 @@
   <!-- CREATE ROOM -->
   <section class="screen" id="screen-create">
     <h2>Start a room</h2>
+    <p class="demo-note"><b>Preview:</b> this demo fills your room with four computer players. In the full game your friends join from their own phones and computers with a 4-letter code, up to 60 at once.</p>
     <div class="field">
       <span class="label">Your name</span>
       <input id="create-name" type="text" placeholder="Your name" maxlength="18" />
@@ -390,7 +497,13 @@
 <script src="demo.js"></script>
 <script src="fx.js"></script>
 <script src="mascot.js"></script>
+<script src="profile.js"></script>
 <script src="dig.js"></script>
+<script src="blox-core.js"></script>
+<script src="blox-art.js"></script>
+<script src="blox-goals-core.js"></script>
+<script src="blox.js"></script>
+<script src="blox-goals.js"></script>
 <script src="ads.js"></script>
 <script src="app.js"></script>
 </body>
