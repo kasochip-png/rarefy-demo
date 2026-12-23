@@ -2788,8 +2788,10 @@ module.exports = { existsSync: () => false, readdirSync: () => ["demo.js"], read
     });
   }
 
+  const opened = Date.now();
   window.HideoutGuests = {
     join,
+    clock: (day) => Date.now() - opened + day * 0.08,
     status: "Preview · 4 computer neighbours",
     hello: "This is a <b>one-player preview</b>, so your neighbours are computer players. In the full game, everyone shares one live world.",
   };

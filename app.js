@@ -2067,7 +2067,7 @@
         ? `Level ${Profile.level().level} · ${qLeft ? `${qLeft} quest${qLeft === 1 ? "" : "s"} today` : "quests done ✓"}`
         : "Daily quests, badges and new looks";
       const w = Profile.wallet().reduce((a, b) => a + b, 0);
-      $("#hideout-sub").textContent = w ? `New! Dig, trade and raid · cash in ${w.toLocaleString()} gems` : "New! A shared world to dig, trade and raid";
+      $("#hideout-sub").textContent = w ? `Build, trade and cash in ${w.toLocaleString()} gems` : "A 3D block world to build and trade in";
     }
     renderHomeRank();
     $("#daily-sub").textContent = done ? `Done today: ${done.score.toLocaleString()} points · next in ${untilNextDaily()}`

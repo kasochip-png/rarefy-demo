@@ -681,6 +681,7 @@ void main() {
   const DAY_MS = 24 * 60e3;
   let skyCols = null;
   function updateSky(now, t) {
+    if (window.HideoutGuests) now = HideoutGuests.clock(DAY_MS); // the demo always opens in the morning
     if (!skyCols) skyCols = {
       zen: [new THREE.Color("#3a86ee"), new THREE.Color("#4a62b0"), new THREE.Color("#060a24")],
       hor: [new THREE.Color("#cfe8fb"), new THREE.Color("#ffa86a"), new THREE.Color("#18204a")],
