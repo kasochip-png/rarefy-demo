@@ -1,0 +1,4 @@
+/* The all-ages demo: fonts from this folder, and only the solo modes. */
+@font-face { font-family: "Fredoka"; src: url("fonts/fredoka.woff2") format("woff2"); font-weight: 300 700; font-display: swap; }
+@font-face { font-family: "Inter"; src: url("fonts/inter.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
+#home-streak:empty, #home-rank, #version-tag, #over-board { display: none !important; }
