@@ -909,7 +909,7 @@
         if (y + 1 < H && BLOCKS[this.world.cells[idx(x, y + 1, z)]].plant) { this.world.setI(idx(x, y + 1, z), 0); this.pending.push(idx(x, y + 1, z), 0); }
         // water flows into the hole from beside or above
         for (const [ax, ay, az] of [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0]]) {
-          if (this.world.get(x + ax, y + ay, z + az) === BY.water.id && y <= SEA && plotAt(x, y, z) < 0) { this.world.setI(i, BY.water.id); this.pending[this.pending.length - 1] = BY.water.id; break; }
+          if (this.world.get(x + ax, y + ay, z + az) === BY.water.id && y <= SEA && plotAt(x, y, z) < 0) { this.world.setI(i, BY.water.id); this.pending.push(i, BY.water.id); break; }
         }
         this.sendInv(p);
         return { ok: true, drop: drop ? drop.id : 0 };

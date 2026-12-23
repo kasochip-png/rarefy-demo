@@ -304,6 +304,7 @@
   }
   function applyCode(parsed) {
     for (const [k, v] of Object.entries(parsed.data)) if (k.startsWith("rarefy.") && typeof v === "string") localStorage.setItem(k, v);
+    P = load(); // so nothing saved before the page reloads puts the old one back
   }
 
   // Players from before badges existed get the ones they've already earned, quietly.
