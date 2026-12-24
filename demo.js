@@ -2328,8 +2328,8 @@ function attach(io) {
     function leaveOther(nextCode) {
       const prev = socket.data.roomCode;
       if (!prev || prev === nextCode) return;
+      socket.leave(prev); // first: leaving can end the round, and its results would pull them back in
       roomsApi.leaveRoom(io, socket, prev, { explicit: true });
-      socket.leave(prev);
       socket.data.roomCode = null;
     }
 
@@ -2420,8 +2420,8 @@ function attach(io) {
 
     socket.on("room:leave", () => {
       if (socket.data.roomCode) {
+        socket.leave(socket.data.roomCode); // first, as in leaveOther
         roomsApi.leaveRoom(io, socket, socket.data.roomCode, { explicit: true });
-        socket.leave(socket.data.roomCode);
         socket.data.roomCode = null;
       }
     });
