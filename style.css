@@ -389,7 +389,7 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after 
 /* daily board name entry */
 .board-join { display: flex; gap: 8px; margin: 6px 0 10px; }
 .board-join input { flex: 1; min-width: 0; }
-.board-join button { white-space: nowrap; }
+.board-join button { white-space: nowrap; width: auto; flex: none; margin-top: 0; }
 .board-join.hidden { display: none; }
 
 /* ---------- reveal punch: rarity climb, slam, flash, jolt ---------- */
@@ -1315,3 +1315,17 @@ body.bx-touch-on .bx-gtrack { top: 98px; max-width: 220px; font-size: 11.5px; }
 a.how-link { text-decoration: none; }
 /* The podium holds places 1 to 3, so the list under it starts at 4. */
 #final-standings { counter-reset: rank 3; }
+
+/* The opening: a new player's first three questions show the question and the dig, nothing else. */
+.intro-skip { display: none; }
+.intro .intro-skip { display: inline-block; }
+.intro .lives, .intro .qnum, .intro .timer-bar, .intro .row-actions, .intro .time-adjust, .intro .answer-lists,
+.intro .streak-pop, .intro .next-hint, .intro .count-chip { display: none !important; }
+.intro .cat-chip { font-size: 15px; text-transform: none; }
+.cat-chip[hidden] { display: none; }
+#screen-welcome { text-align: center; }
+#screen-welcome .gem-stage { margin: 6px auto; }
+.welcome-find { margin: 6px 0 22px; }
+.welcome-find b { display: block; font-family: var(--display); font-size: 32px; line-height: 1.15; }
+.welcome-find span { color: var(--muted); }
+#screen-welcome .ghost { margin-top: 16px; }

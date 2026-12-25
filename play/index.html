@@ -161,6 +161,25 @@
     <div class="tier-legend" id="tier-legend"></div>
     <p class="muted small credits">Answer lists include city data from GeoNames (CC BY 4.0), US baby-name data from the Social Security Administration, word frequencies from SUBTLEX-US, rhymes from the CMU Pronouncing Dictionary, word senses from Princeton WordNet 3.1, Minecraft data from PrismarineJS minecraft-data, place names from USGS GNIS and OurAirports, Olympic, music, movie, book, LEGO and wine datasets shared through TidyTuesday, Book-Crossing, goodbooks-10k and Amazon book listings (Iwana et al.), Steam, BoardGameGeek, the Historical Marker Database, MovieTweetings, Open Psychometrics, the Name Suggestion Index, place names from Overture Maps Foundation (CDLA-Permissive-2.0).</p>
     <button class="primary" data-go="home">Got it</button>
+    <button class="ghost" data-action="intro">Replay the intro</button>
+  </section>
+
+  <!-- After the opening: the best find, then two ways to play -->
+  <section class="screen" id="screen-welcome">
+    <h2>Your best find!</h2>
+    <div class="gem-stage" id="welcome-gem"></div>
+    <p class="welcome-find" id="welcome-find"></p>
+    <div class="menu">
+      <button class="menu-btn big daily" data-action="daily">
+        <span class="menu-icon">☀</span>
+        <span class="menu-text"><strong>Daily Dig</strong><span>7 new questions every day</span></span>
+      </button>
+      <button class="menu-btn big" data-action="create">
+        <span class="menu-icon">👥</span>
+        <span class="menu-text"><strong>Live room</strong><span>Beat four computer players</span></span>
+      </button>
+    </div>
+    <button class="ghost" data-go="home">Main menu</button>
   </section>
 
   <!-- SETTINGS -->
@@ -316,6 +335,7 @@
       <div class="hud-left">
         <div class="lives" id="play-lives"></div>
         <div class="qnum" id="play-qnum"></div>
+        <button class="ghost small intro-skip" type="button" data-go="home">Skip intro</button>
       </div>
       <div class="score-box"><span class="odometer" id="play-score">0</span><small>m deep</small></div>
     </div>
@@ -370,7 +390,7 @@
       <h3 id="over-board-title">Today's board</h3>
       <p class="muted small board-note" id="over-board-note"></p>
       <form class="board-join hidden" id="over-board-join" autocomplete="off">
-        <input id="over-board-name" maxlength="18" placeholder="Your name for the board" />
+        <input id="over-board-name" type="text" maxlength="18" placeholder="Your name for the board" autocomplete="nickname" />
         <button class="primary" type="submit">Post score</button>
       </form>
       <ol id="over-board-list"></ol>

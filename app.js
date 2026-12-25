@@ -21,6 +21,8 @@
 
   // A persistent player id for daily scores and answer learning.
   let pid = store.get("pid", null);
+  // Someone brand new starts inside a question (see THE OPENING below).
+  if (!pid && store.get("intro", null) === null) store.set("intro", "new");
   if (!pid) { pid = "p_" + Math.random().toString(36).slice(2) + Date.now().toString(36); store.set("pid", pid); }
 
   // A per-tab token for room seats. sessionStorage survives reloads of this tab
@@ -265,14 +267,58 @@
     });
   }
 
+  // ---------- THE OPENING ----------
+  // A new player's first three questions, before any menu: name something, see
+  // how deep it digs, then go rarer. No clock, no lives, one tap to skip.
+  // Each topic's list is topped up in server/topics/aa_opening.js.
+  const INTRO = [
+    { id: "pizza_toppings", prompt: "Name a pizza topping", category: "Food & Drink", say: "", help: "Pepperoni" },
+    { id: "pizza_toppings", prompt: "Name a pizza topping", category: "Food & Drink", say: "Now go rarer!", help: "Artichokes" },
+    { id: "fruits", prompt: "Name a fruit", category: "Food & Drink", say: "How rare can you go?", help: "Papaya" },
+  ];
+  let introHelp = null;
+  // Stuck for 10 seconds? Offer one answer to tap.
+  function armIntroHelp() {
+    clearTimeout(introHelp);
+    const mine = run;
+    if (!mine || mine.mode !== "intro") return;
+    introHelp = setTimeout(() => {
+      if (run !== mine || mine.answered || mine.busy || $("#play-input").value.trim()) return;
+      const fb = $("#play-feedback"), b = document.createElement("button");
+      b.type = "button";
+      b.className = "flag-btn";
+      b.textContent = `Try “${mine.question.help}”`;
+      b.addEventListener("click", () => { $("#play-input").value = mine.question.help; $("#play-form").requestSubmit(); });
+      fb.className = "feedback";
+      fb.replaceChildren(b);
+    }, 10000);
+  }
+  $("#play-input").addEventListener("input", armIntroHelp);
+  function introDone() { clearTimeout(introHelp); store.set("intro", "done"); }
+  function finishIntro() {
+    const best = run.results.slice().sort((a, b) => b.points - a.points)[0];
+    introDone();
+    run = null;
+    show("welcome");
+    const stage = $("#welcome-gem");
+    stage.style.setProperty("--ray", FX.tierColor(best.tier) + "66");
+    stage.innerHTML = `<div class="rays"></div>` + (window.Mascot ? `<canvas class="gem gem3d"></canvas>` : FX.gemSVG(best.tier));
+    const g3 = stage.querySelector(".gem3d");
+    if (g3) Mascot.bigGem(g3, best.tier);
+    $("#welcome-find").innerHTML = `<b class="t${best.tier}">${esc(best.display)}</b><span>${TIER_NAMES[best.tier]} · ${best.points} m</span>`;
+    setTimeout(() => FX.burstAt(stage, best.tier, 1.2), 250);
+  }
+
   function startRun(mode, opts = {}) {
+    if (store.get("intro", null) === "new" && mode !== "intro") introDone();
+    $("#screen-play").classList.toggle("intro", mode === "intro");
     run = {
       mode,
       seed: opts.seed || Math.random().toString(36).slice(2, 10),
       level: opts.level || store.get("level", 3),
       cats: opts.cats || store.get("cats", []),
       count: opts.count || null,
-      lives: mode === "daily" || mode === "ranked" ? null : 3,
+      lives: mode === "daily" || mode === "ranked" || mode === "intro" ? null : 3,
       sid: opts.sid || null,
       maxLives: 3,
       i: 0,
@@ -317,7 +363,9 @@
     renderSoloHud();
     let clock = null;
     try {
-      if (run.mode === "ranked") {
+      if (run.mode === "intro") {
+        run.question = INTRO[run.i];
+      } else if (run.mode === "ranked") {
         const data = await api("/api/ranked/question?sid=" + encodeURIComponent(run.sid));
         run.question = data.question;
         run.i = data.i;
@@ -333,15 +381,18 @@
     }
     renderSoloHud();
     const q = run.question;
-    $("#play-cat").textContent = q.category;
+    $("#play-cat").textContent = run.mode === "intro" ? q.say : q.category;
+    $("#play-cat").hidden = run.mode === "intro" && !q.say;
     $("#play-card").dataset.cat = catSlug(q.category);
     $("#play-count").textContent = q.level >= 4 ? "Deep cut" : q.kind === "letter" ? "Letter round" : "";
     $("#play-prompt").textContent = q.prompt;
     enterCard($("#play-card"));
     run.answered = false;
     run.qStart = Date.now();
-    const ms = clock ? clock.ms : soloTimeFor(run.i);
-    soloTimer.start(ms, clock ? clock.total : ms, onSoloTimeout);
+    if (run.mode === "intro") { soloTimer.stop(); armIntroHelp(); } else {
+      const ms = clock ? clock.ms : soloTimeFor(run.i);
+      soloTimer.start(ms, clock ? clock.total : ms, onSoloTimeout);
+    }
     renderSoloTime();
     setTimeout(() => $("#play-input").focus({ preventScroll: true }), 50);
   }
@@ -375,6 +426,14 @@
         if (r.reason === "deny" && r.note) $("#play-feedback").textContent = `“${answer}”: ${r.note} Keep trying!`;
         else if (run.mode === "daily") offerFlag($("#play-feedback"), run.question.id, answer);
         input.value = "";
+        armIntroHelp();
+        return;
+      }
+      if (run.mode === "intro" && run.results.some((x) => x.display === r.display)) {
+        $("#play-feedback").textContent = "You said that one. Go rarer!";
+        $("#play-feedback").className = "feedback";
+        input.value = "";
+        armIntroHelp();
         return;
       }
       run.answered = true;
@@ -426,7 +485,8 @@
     run.score += points;
     run.results.push({ prompt: run.question.prompt, display: r.display, tier: r.tier, points });
     run.streak = r.tier >= 2 ? (run.streak || 0) + 1 : 0;
-    profileRecord(points, r.tier);
+    // The opening counts too, just without the reward pop-ups.
+    if (run.mode === "intro") { if (hasProfile()) Profile.record(points, r.tier); } else profileRecord(points, r.tier);
     showSoloResult({ tier: r.tier, display: r.display, typed: r.typed, web: r.web, points, share: r.share, learned: r.learned, top: r.topAnswers, deep: r.deepCuts });
   }
 
@@ -508,7 +568,7 @@
     window.scrollTo({ top: 0, behavior: "smooth" });
 
     const over = (run.lives !== null && run.lives <= 0) || (run.count && run.i + 1 >= run.count);
-    $("#play-next span").textContent = over ? "See results" : "Next";
+    $("#play-next span").textContent = over ? (run.mode === "intro" ? "See your best find" : "See results") : "Next";
     // Wait for the player: Next, Enter or Space moves on (no auto-advance).
     const prog = $("#play-next-progress");
     prog.style.transition = "none";
@@ -610,6 +670,7 @@
 
   async function finishRun() {
     soloTimer.stop();
+    if (run.mode === "intro") return finishIntro();
     const r = run;
     if (hasProfile() && r.live && !r.counted) { r.counted = true; celebrate(Profile.endGame(r.score, r.archive ? "archive" : r.mode), [], 1600); }
     show("over");
@@ -870,6 +931,12 @@
       $("#over-chain").innerHTML = done.results.map((t) => FX.gemSVG(t, "mini" + (t < 0 ? " miss" : ""))).join("");
       $("#over-best").textContent = "";
       $("#over-challenge").classList.add("hidden");
+      // Clear anything a previous run left on this screen.
+      $("#over-rank").classList.add("hidden");
+      $("#over-glint").classList.add("hidden");
+      $("#over-board-join").classList.add("hidden");
+      $("#over-dig").innerHTML = "";
+      $("#over-challenge-btn").hidden = true;
       $("#over-again").hidden = true;
       try { const lb = await api("/api/daily/leaderboard?player=" + encodeURIComponent(pid)); renderBoard(lb); } catch (_) {}
       return;
@@ -1409,7 +1476,7 @@
     if (rv.players) digs.game.setRivals(rv.players.filter((p) => p.id !== roomToken).map((p) => ({ id: p.id, name: p.name, score: p.score, color: avatarColor(p.name), out: !p.alive })));
     let listShown = false;
     const showList = () => {
-      if (listShown || lastRevealRound !== rv0.round) return;
+      if (!room || listShown || lastRevealRound !== rv0.round) return; // no room: they left during the dig
       listShown = true;
       $("#game-reveal").classList.remove("digwait");
       $("#reveal-title").textContent = rv.isFinal ? "Final round!" : `Round ${rv.round} results`;
@@ -1649,6 +1716,7 @@
     const a = act.dataset.action;
     if (a === "daily") startDaily();
     else if (a === "unlimited") startRun("unlimited");
+    else if (a === "intro") startRun("intro", { count: INTRO.length });
     else if (a === "create") { $("#create-name").value = myName(); renderCreate(); show("create"); }
     else if (a === "join") { $("#join-name").value = myName(); show("join"); loadOpenRooms(); }
     else if (a === "profile") { renderProfile(); show("profile"); }
@@ -2042,6 +2110,8 @@
   }, 2500);
 
   function goHome() {
+    if (store.get("intro", null) === "new") introDone();
+    if (run && run.mode === "intro") run = null;
     show("home");
     renderHome();
   }
@@ -2092,6 +2162,8 @@
   async function boot() {
     $("#logo-gem").innerHTML = FX.gemSVG(5, "gem");
     renderLegend();
+    const room0 = savedRoom();
+    if (store.get("intro", null) === "new" && !/[?&](join|c|h|ref)=/.test(location.search) && !(room0 && room0.code)) startRun("intro", { count: INTRO.length });
     try {
       META = await api("/api/meta");
     } catch (_) {}
@@ -2128,8 +2200,8 @@
         seed: ch.slice(0, 40),
         level: Math.max(1, Math.min(5, parseInt(params.get("l"), 10) || 3)),
         cats: (params.get("k") || "").split(",").filter(Boolean),
-        count: parseInt(params.get("q"), 10) || null,
-        score: params.has("s") ? parseInt(params.get("s"), 10) : null,
+        count: parseInt(params.get("q"), 10) > 0 ? Math.min(50, parseInt(params.get("q"), 10)) : null,
+        score: Number.isFinite(parseInt(params.get("s"), 10)) ? Math.max(0, parseInt(params.get("s"), 10)) : null,
         name: (params.get("n") || "").slice(0, 18),
       };
       const b = $("#challenge-banner");
