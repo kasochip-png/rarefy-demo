@@ -203,10 +203,22 @@ function headWords(question) {
 // of an obscure answer is far less likely than a guess that simply isn't on the list.
 const FUZZY_CAP = 3000;
 
+// A squashed key without its plural ending, so a typo in a plural answer is
+// still one typo away ("hot ddogs", "speehces", "gel ails"): normalize() drops
+// the s from some words and not others, which can put a second letter between them.
+function stem(sq) {
+  // Not after u, i or s: "genius", "iris", "glass" aren't plurals.
+  if (sq.length <= 5) return sq;
+  if (/ies$/.test(sq)) return sq.slice(0, -2); // cookies -> cooki
+  if (/[^aeiou]es$/.test(sq) && !/(ses|zes)$/.test(sq)) return sq.slice(0, -2); // speeches -> speech
+  return sq.replace(/([^uis])s$/, "$1");
+}
+
 function matchIndex(question) {
   if (question.mx) return question.mx;
   const squashed = new Map();
   const byLen = new Map();
+  const stemLen = new Map(); // the same keys with a plural ending dropped, for typos in plurals
   const sounds = new Map(); // phonetic key -> idx, or -1 when two answers sound alike
   const words = new Map(); // distinctive single word -> idx, or -1 when shared
   const sorted = new Map(); // words in any order -> idx
@@ -266,7 +278,23 @@ function matchIndex(question) {
       if (a > 0 && k3 && !stripped.has(k3) && !question.keys.has(k3)) stripped.set(k3, idx);
     }
   }
-  question.mx = { squashed, byLen, sounds, words, sorted, stripped, heads };
+  for (let i = 0; i < Math.min(question.answers.length, FUZZY_CAP); i++) {
+    const a = question.answers[i];
+    for (const name of a.names || [a.display]) {
+      // Stems come from the name as written ("cookies" -> "cooki"), since
+      // normalize() turns some plurals into odd keys ("cooky").
+      const st = stem(squash(loose(name)));
+      if (st.length >= 4) {
+        if (!stemLen.has(st.length)) stemLen.set(st.length, []);
+        stemLen.get(st.length).push([st, i]);
+      }
+      // "mms" for M&M's, "ae" for A&E, "bandq" for B&Q: the & typed as nothing.
+      if (!name.includes("&")) continue;
+      const k = squash(loose(name.replace(/&/g, "")));
+      if (k.length >= 2 && !squashed.has(k)) squashed.set(k, i);
+    }
+  }
+  question.mx = { squashed, byLen, stemLen, sounds, words, sorted, stripped, heads };
   return question.mx;
 }
 
@@ -325,6 +353,8 @@ function retries(question, guess, key, parts, opts) {
   if (/(s|x|z|ch|sh|o)$/.test(key)) add(key + "es");
   add(parts.map((w) => { const m = /^(\d{1,2})(st|nd|rd|th)$/.exec(w); if (m && +m[1] <= 20) return ORDINALS[+m[1]]; const o = ORDINALS.indexOf(w); return o > 0 ? `${o}th`.replace(/^1th$/, "1st").replace(/^2th$/, "2nd").replace(/^3th$/, "3rd") : w; }).join(" "));
   add(parts.map((w) => { if (/^\d{1,2}$/.test(w) && +w <= 20) return NUMBERS[+w]; const n = NUMBERS.indexOf(w); return n >= 0 ? String(n) : w; }).join(" "));
+  // A slip in the "the" itself: "te beatles", "teh grudge", "thhe hobbit".
+  if (/^\s*(?:th|te|teh|hte|thhe|thee|tthe|tje|thw)\s+\S/i.test(String(guess))) add(String(guess).trim().replace(/^\S+/, "the"));
   for (const t of tries) {
     const m = matchAnswer(question, t, { ...opts, retry: true, strict: true });
     if (m) return m;
@@ -369,11 +399,13 @@ function retries(question, guess, key, parts, opts) {
   return null;
 }
 
-function fuzzy(mx, sq, max, sameFirst) {
+function fuzzy(mx, sq, max, sameFirst, table = mx.byLen, only = null) {
   let best = null, bestDist = max + 1, tie = false, second = Infinity;
   for (let L = sq.length - max; L <= sq.length + max; L++) {
-    for (const [k, idx] of mx.byLen.get(L) || []) {
-      if (sameFirst && k[0] !== sq[0]) continue;
+    for (const [k, idx] of table.get(L) || []) {
+      // Same first letter, or the first two swapped ("wtits" for Twits).
+      if (sameFirst && k[0] !== sq[0] && !(k[0] === sq[1] && k[1] === sq[0])) continue;
+      if (only && !only(idx)) continue;
       const d = levenshtein(sq, k, Math.min(max, bestDist));
       if (d < bestDist) { bestDist = d; best = idx; tie = false; second = Infinity; }
       else if (d === bestDist && idx !== best) {
@@ -475,7 +507,9 @@ function matchAnswer(question, guess, opts = {}) {
   if (sq !== key && (c = fromCold(sq, 1, "spacing"))) return c;
   // Short plurals the normalizer leaves alone ("dogs", "BETs") and a "the"
   // typed without its space ("TheLouvre").
-  for (const alt of [key.replace(/s$/, ""), key.replace(/es$/, ""), sq.startsWith("the") ? sq.slice(3) : ""]) {
+  const raw0 = squash(loose(guess));
+  for (const alt of [key.replace(/s$/, ""), key.replace(/es$/, ""), sq.startsWith("the") ? sq.slice(3) : "",
+    raw0 !== sq ? raw0 : "", raw0.startsWith("the") ? raw0.slice(3) : ""]) {
     if (!alt || alt === key || alt.length < 2) continue;
     if (question.keys.has(alt)) return prefer(question.keys.get(alt), "plural", alt);
     if (mx.squashed.has(squash(alt))) return prefer(mx.squashed.get(squash(alt)), "plural", alt);
@@ -542,7 +576,19 @@ function matchAnswer(question, guess, opts = {}) {
     ? (realWord ? (sq.length >= 7 ? 1 : 0) : generousBudget(sq.length))
     : realWord ? 0 : typoBudget(sq.length);
   if (max > 0) {
-    const f = fuzzy(mx, sq, max, sq.length <= 5 || !!question.generous);
+    const sameFirst = sq.length <= 5 || !!question.generous;
+    let f = fuzzy(mx, sq, max, sameFirst);
+    if (f === null) {
+      // Again with plural endings dropped on both sides, from the guess as typed.
+      const st = stem(squash(loose(guess)));
+      // Only one slip here: the dropped ending already makes the words closer.
+      if (st.length >= 5) f = fuzzy(mx, st, 1, sameFirst, mx.stemLen);
+    }
+    // "the eorm", "the ure": a "The ..." title with a slip in its first letter.
+    // Typing the "the" is a strong hint, so only "The ..." answers are tried.
+    if (f === null && sameFirst && sq.length >= 4 && /^\s*the\s/i.test(String(guess))) {
+      f = fuzzy(mx, sq, 1, false, mx.byLen, (i) => /^the\s/i.test(question.answers[i].display));
+    }
     if (f !== null) return { idx: f, how: "typo" };
   }
   // Sound-alike spelling ("fillidelfia", "shwarzeneger").
